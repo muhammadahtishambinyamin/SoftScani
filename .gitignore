@@ -1,0 +1,7 @@
+node_modules/
+.env
+.env.*
+dist/
+WindowApp/bin/
+WindowApp/obj/
+WindowApp/publish/

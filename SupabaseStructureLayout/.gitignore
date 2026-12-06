@@ -1,0 +1,5 @@
+scratch/node_modules/
+scratch/.env
+*.log
+.env
+.env.*

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RollForward>LatestMajor</RollForward>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <AssemblyName>SoftScani-Setup-v1.0.0</AssemblyName>
+    <RootNamespace>SoftScani.Installer</RootNamespace>
+    <Product>SoftScani Setup</Product>
+    <Company>SoftScani</Company>
+    <Description>SoftScani Windows Installer</Description>
+    <ApplicationIcon>..\Assets\softscani.ico</ApplicationIcon>
+    <Version>1.0.0</Version>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Page Remove="SetupApp.xaml" />
+    <ApplicationDefinition Include="SetupApp.xaml" />
+    <Resource Include="..\Assets\softscani.png" Link="Assets\softscani.png" />
+    <Resource Include="..\Assets\softscani.ico" Link="Assets\softscani.ico" />
+    <EmbeddedResource Include="payload.zip" LogicalName="SoftScani.Installer.payload.zip" />
+  </ItemGroup>
+</Project>
