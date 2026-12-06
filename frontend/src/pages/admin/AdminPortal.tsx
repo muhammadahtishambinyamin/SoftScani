@@ -218,7 +218,7 @@ export function AdminPortal({ token, admin, onLogout }: AdminPortalProps) {
   async function handleSignOut() {
     await supabase.auth.signOut();
     onLogout();
-    navigate('/admin');
+    navigate('/fatima');
   }
 
   const navItems: DynamicsNavItem[] = [

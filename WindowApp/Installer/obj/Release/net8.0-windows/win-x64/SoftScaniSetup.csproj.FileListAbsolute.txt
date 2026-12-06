@@ -251,6 +251,7 @@ C:\Users\Laptop\Desktop\D Drive\My-Projects\University\Project\SoftScani\WindowA
 C:\Users\Laptop\Desktop\D Drive\My-Projects\University\Project\SoftScani\WindowApp\Installer\obj\Release\net8.0-windows\win-x64\SoftScaniSetup.AssemblyInfoInputs.cache
 C:\Users\Laptop\Desktop\D Drive\My-Projects\University\Project\SoftScani\WindowApp\Installer\obj\Release\net8.0-windows\win-x64\SoftScaniSetup.AssemblyInfo.cs
 C:\Users\Laptop\Desktop\D Drive\My-Projects\University\Project\SoftScani\WindowApp\Installer\obj\Release\net8.0-windows\win-x64\SoftScaniSetup.csproj.CoreCompileInputs.cache
+C:\Users\Laptop\Desktop\D Drive\My-Projects\University\Project\SoftScani\WindowApp\Installer\obj\Release\net8.0-windows\win-x64\SoftScaniSetup.sourcelink.json
 C:\Users\Laptop\Desktop\D Drive\My-Projects\University\Project\SoftScani\WindowApp\Installer\obj\Release\net8.0-windows\win-x64\SoftScan.37D3FECF.Up2Date
 C:\Users\Laptop\Desktop\D Drive\My-Projects\University\Project\SoftScani\WindowApp\Installer\obj\Release\net8.0-windows\win-x64\SoftScani-Setup-v1.0.0.dll
 C:\Users\Laptop\Desktop\D Drive\My-Projects\University\Project\SoftScani\WindowApp\Installer\obj\Release\net8.0-windows\win-x64\refint\SoftScani-Setup-v1.0.0.dll

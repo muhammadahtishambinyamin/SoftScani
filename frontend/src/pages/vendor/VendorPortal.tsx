@@ -82,7 +82,7 @@ export function VendorPortal({
   async function handleSignOut() {
     await supabase.auth.signOut();
     onLogout();
-    navigate('/vendor');
+    navigate('/zzz');
   }
 
   const commandActions: CommandBarAction[] = [

@@ -61,7 +61,14 @@ public static class DpapiConfigStore
             }
         }
 
-        if (string.IsNullOrWhiteSpace(creds.ApiBaseUrl) && !string.IsNullOrWhiteSpace(defaults.ApiBaseUrl))
+        bool cachedIsLocal =
+            string.IsNullOrWhiteSpace(creds.ApiBaseUrl) ||
+            creds.ApiBaseUrl.Contains("localhost", StringComparison.OrdinalIgnoreCase) ||
+            creds.ApiBaseUrl.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase);
+
+        if (cachedIsLocal &&
+            !string.IsNullOrWhiteSpace(defaults.ApiBaseUrl) &&
+            !defaults.ApiBaseUrl.Contains("localhost", StringComparison.OrdinalIgnoreCase))
         {
             creds.ApiBaseUrl = defaults.ApiBaseUrl.Trim().TrimEnd('/');
         }

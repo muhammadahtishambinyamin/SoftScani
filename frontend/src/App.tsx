@@ -192,8 +192,8 @@ export function App() {
           <Route path="/" element={<CustomerKioskPage />} />
           <Route path="/v/:token" element={<VendorRouteGuard />} />
           <Route path="/a/:token" element={<AdminRouteGuard />} />
-          <Route path="/vendor" element={<Navigate to={encodePortalRoute('vendor', 'QUEUE_MONITOR')} replace />} />
-          <Route path="/admin" element={<Navigate to={encodePortalRoute('admin', 'ADMIN_OVERVIEW')} replace />} />
+          <Route path="/zzz" element={<Navigate to={encodePortalRoute('vendor', 'QUEUE_MONITOR')} replace />} />
+          <Route path="/fatima" element={<Navigate to={encodePortalRoute('admin', 'ADMIN_OVERVIEW')} replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>
