@@ -496,9 +496,49 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ShowUpdateSplash(string status, string detail, int? percent)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            ShowScreen("SPLASH");
+            TxtSplashStatus.Text = status;
+            if (string.IsNullOrWhiteSpace(detail))
+            {
+                TxtSplashSubDetail.Visibility = Visibility.Collapsed;
+                TxtSplashSubDetail.Text = string.Empty;
+            }
+            else
+            {
+                TxtSplashSubDetail.Visibility = Visibility.Visible;
+                TxtSplashSubDetail.Text = detail;
+            }
+
+            if (percent.HasValue)
+            {
+                BarSplash.IsIndeterminate = false;
+                BarSplash.Value = percent.Value;
+            }
+            else
+            {
+                BarSplash.IsIndeterminate = true;
+            }
+        });
+    }
+
+    private async Task PrepareForUpdateDownloadAsync()
+    {
+        await _engine.StopServiceAsync();
+        ShowUpdateSplash("Preparing update...", "Stopping print service cleanly...", null);
+    }
+
     private async Task RunStartupUpdateCheckAsync()
     {
-        var info = await AppUpdateService.CheckAndPromptUpdateAsync(_persistedCreds.ApiBaseUrl, silentOnErrorOrUpToDate: true);
+        var info = await AppUpdateService.CheckAndPromptUpdateAsync(
+            _persistedCreds.ApiBaseUrl,
+            silentOnErrorOrUpToDate: true,
+            onBeforeDownloadStart: PrepareForUpdateDownloadAsync,
+            onProgress: ShowUpdateSplash
+        );
         if (info is not null &&
             Version.TryParse(info.LatestVersion.TrimStart('v', 'V'), out var latest) &&
             Version.TryParse(AppUpdateService.GetCurrentVersionString(), out var current) &&
@@ -514,7 +554,12 @@ public partial class MainWindow : Window
         BtnCheckUpdate.Content = "Checking...";
         try
         {
-            var info = await AppUpdateService.CheckAndPromptUpdateAsync(_persistedCreds.ApiBaseUrl, silentOnErrorOrUpToDate: false);
+            var info = await AppUpdateService.CheckAndPromptUpdateAsync(
+                _persistedCreds.ApiBaseUrl,
+                silentOnErrorOrUpToDate: false,
+                onBeforeDownloadStart: PrepareForUpdateDownloadAsync,
+                onProgress: ShowUpdateSplash
+            );
             if (info is not null &&
                 Version.TryParse(info.LatestVersion.TrimStart('v', 'V'), out var latest) &&
                 Version.TryParse(AppUpdateService.GetCurrentVersionString(), out var current) &&

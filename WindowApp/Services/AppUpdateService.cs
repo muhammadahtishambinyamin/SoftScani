@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -35,7 +36,9 @@ public static class AppUpdateService
 
     public static async Task<AgentVersionInfoDto?> CheckAndPromptUpdateAsync(
         string apiBaseUrl,
-        bool silentOnErrorOrUpToDate = true)
+        bool silentOnErrorOrUpToDate = true,
+        Func<Task>? onBeforeDownloadStart = null,
+        Action<string, string, int?>? onProgress = null)
     {
         if (string.IsNullOrWhiteSpace(apiBaseUrl))
         {
@@ -88,12 +91,17 @@ public static class AppUpdateService
 
             if (choice == MessageBoxResult.Yes)
             {
+                if (onBeforeDownloadStart is not null)
+                {
+                    await onBeforeDownloadStart();
+                }
+
                 string downloadTarget = !string.IsNullOrWhiteSpace(info.DownloadUrl)
                     ? info.DownloadUrl
                     : info.FolderUrl;
                 if (!string.IsNullOrWhiteSpace(downloadTarget))
                 {
-                    await DownloadAndLaunchInstallerAsync(downloadTarget, info.FolderUrl, info.LatestVersion);
+                    await DownloadAndLaunchInstallerAsync(downloadTarget, info.FolderUrl, info.LatestVersion, onProgress);
                 }
             }
 
@@ -114,34 +122,97 @@ public static class AppUpdateService
         }
     }
 
-    private static async Task DownloadAndLaunchInstallerAsync(string downloadUrl, string folderUrl, string version)
+    private static async Task DownloadAndLaunchInstallerAsync(
+        string downloadUrl,
+        string folderUrl,
+        string version,
+        Action<string, string, int?>? onProgress)
     {
         try
         {
+            onProgress?.Invoke($"Connecting to SoftScani v{version} update...", "Preparing download...", null);
+
             var handler = new HttpClientHandler
             {
                 AllowAutoRedirect = true,
                 CookieContainer = new CookieContainer()
             };
-            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(4) };
+            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(6) };
 
-            byte[] bytes = await http.GetByteArrayAsync(downloadUrl);
+            string activeUrl = downloadUrl;
+            string tempExe = Path.Combine(Path.GetTempPath(), $"SoftScani-Setup-v{version}.exe");
+            if (File.Exists(tempExe)) File.Delete(tempExe);
 
-            // Google Drive returns an HTML confirmation page for large .exe files; follow its confirm link automatically
-            if (!IsPeExecutable(bytes))
+            for (int hop = 0; hop < 2; hop++)
             {
-                string html = System.Text.Encoding.UTF8.GetString(bytes);
-                string? confirmUrl = ExtractDriveConfirmUrl(html);
-                if (!string.IsNullOrWhiteSpace(confirmUrl))
+                using var resp = await http.GetAsync(activeUrl, HttpCompletionOption.ResponseHeadersRead);
+                resp.EnsureSuccessStatusCode();
+
+                string mediaType = resp.Content.Headers.ContentType?.MediaType ?? string.Empty;
+                if (mediaType.Contains("html", StringComparison.OrdinalIgnoreCase) && hop == 0)
                 {
-                    bytes = await http.GetByteArrayAsync(confirmUrl);
+                    string html = await resp.Content.ReadAsStringAsync();
+                    string? confirmUrl = ExtractDriveConfirmUrl(html);
+                    if (!string.IsNullOrWhiteSpace(confirmUrl))
+                    {
+                        activeUrl = confirmUrl;
+                        continue;
+                    }
+                    break;
                 }
-            }
 
-            if (IsPeExecutable(bytes))
-            {
-                string tempExe = Path.Combine(Path.GetTempPath(), $"SoftScani-Setup-v{version}.exe");
-                await File.WriteAllBytesAsync(tempExe, bytes);
+                long? totalBytes = resp.Content.Headers.ContentLength;
+                await using Stream netStream = await resp.Content.ReadAsStreamAsync();
+
+                byte[] headerProbe = new byte[2];
+                int headerRead = await ReadExactAtMostAsync(netStream, headerProbe);
+                if (headerRead < 2 || headerProbe[0] != 0x4D || headerProbe[1] != 0x5A)
+                {
+                    if (hop == 0)
+                    {
+                        using var ms = new MemoryStream();
+                        ms.Write(headerProbe, 0, headerRead);
+                        await netStream.CopyToAsync(ms);
+                        string html = Encoding.UTF8.GetString(ms.ToArray());
+                        string? confirmUrl = ExtractDriveConfirmUrl(html);
+                        if (!string.IsNullOrWhiteSpace(confirmUrl))
+                        {
+                            activeUrl = confirmUrl;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+
+                await using (var fs = new FileStream(tempExe, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true))
+                {
+                    await fs.WriteAsync(headerProbe.AsMemory(0, headerRead));
+                    long downloaded = headerRead;
+                    byte[] buffer = new byte[65536];
+                    int read;
+                    DateTime lastUiTick = DateTime.MinValue;
+
+                    while ((read = await netStream.ReadAsync(buffer)) > 0)
+                    {
+                        await fs.WriteAsync(buffer.AsMemory(0, read));
+                        downloaded += read;
+
+                        if ((DateTime.UtcNow - lastUiTick).TotalMilliseconds >= 120)
+                        {
+                            lastUiTick = DateTime.UtcNow;
+                            ReportProgress(onProgress, version, downloaded, totalBytes);
+                        }
+                    }
+                    ReportProgress(onProgress, version, downloaded, totalBytes);
+                }
+
+                onProgress?.Invoke(
+                    $"Launching SoftScani v{version} installer...",
+                    "Closing old processes and starting clean setup...",
+                    100
+                );
+                await Task.Delay(350);
+
                 Process.Start(new ProcessStartInfo(tempExe) { UseShellExecute = true });
                 Application.Current?.Shutdown();
                 Environment.Exit(0);
@@ -153,12 +224,42 @@ public static class AppUpdateService
             // Fall through to browser download
         }
 
+        onProgress?.Invoke(
+            $"Opening browser to finish SoftScani v{version} download...",
+            "Run the downloaded installer once saved.",
+            null
+        );
         string browserUrl = !string.IsNullOrWhiteSpace(downloadUrl) ? downloadUrl : folderUrl;
         Process.Start(new ProcessStartInfo(browserUrl) { UseShellExecute = true });
     }
 
-    private static bool IsPeExecutable(byte[] bytes) =>
-        bytes.Length > 1024 && bytes[0] == 0x4D && bytes[1] == 0x5A;
+    private static void ReportProgress(Action<string, string, int?>? onProgress, string version, long downloaded, long? totalBytes)
+    {
+        if (onProgress is null) return;
+        double dlMb = downloaded / (1024.0 * 1024.0);
+        if (totalBytes is > 0)
+        {
+            double totMb = totalBytes.Value / (1024.0 * 1024.0);
+            int pct = Math.Clamp((int)Math.Round(downloaded * 100.0 / totalBytes.Value), 0, 100);
+            onProgress($"Downloading SoftScani v{version}...", $"{dlMb:F1} MB / {totMb:F1} MB ({pct}%)", pct);
+        }
+        else
+        {
+            onProgress($"Downloading SoftScani v{version}...", $"{dlMb:F1} MB downloaded...", null);
+        }
+    }
+
+    private static async Task<int> ReadExactAtMostAsync(Stream stream, byte[] buffer)
+    {
+        int total = 0;
+        while (total < buffer.Length)
+        {
+            int n = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total));
+            if (n == 0) break;
+            total += n;
+        }
+        return total;
+    }
 
     private static string? ExtractDriveConfirmUrl(string html)
     {

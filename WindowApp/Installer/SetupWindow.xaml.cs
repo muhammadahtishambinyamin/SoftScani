@@ -172,8 +172,23 @@ public partial class SetupWindow : Window
 
     private void PerformInstall(string installDir, bool wantDesktop, bool wantStartMenu)
     {
+        Dispatcher.Invoke(() =>
+        {
+            BarProgress.IsIndeterminate = true;
+            TxtProgressTitle.Text = "Preparing installation...";
+            TxtProgressDetail.Text = "Stopping running SoftScani tasks and cleaning old files...";
+        });
+
         TerminateRunningSoftScani();
+        CleanOldInstallFiles(installDir);
         Directory.CreateDirectory(installDir);
+
+        Dispatcher.Invoke(() =>
+        {
+            BarProgress.IsIndeterminate = false;
+            BarProgress.Value = 0;
+            TxtProgressTitle.Text = "Installing SoftScani...";
+        });
 
         using Stream payloadStream =
             Assembly.GetExecutingAssembly().GetManifestResourceStream("SoftScani.Installer.payload.zip")
@@ -251,15 +266,55 @@ public partial class SetupWindow : Window
             );
         }
 
+        var asmVer = Assembly.GetExecutingAssembly().GetName().Version;
+        string displayVersion = asmVer is null ? "1.0.0" : $"{asmVer.Major}.{asmVer.Minor}.{Math.Max(0, asmVer.Build)}";
+
         using RegistryKey reg = Registry.CurrentUser.CreateSubKey(UninstallRegPath);
         reg.SetValue("DisplayName", AppName);
         reg.SetValue("Publisher", Publisher);
-        reg.SetValue("DisplayVersion", "1.0.0");
+        reg.SetValue("DisplayVersion", displayVersion);
         reg.SetValue("DisplayIcon", installedExe);
         reg.SetValue("InstallLocation", installDir);
         reg.SetValue("UninstallString", $"\"{uninstallerExe}\" --uninstall");
         reg.SetValue("NoModify", 1, RegistryValueKind.DWord);
         reg.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+    }
+
+    private static void CleanOldInstallFiles(string installDir)
+    {
+        if (!Directory.Exists(installDir)) return;
+
+        string? selfExe = Environment.ProcessPath;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                foreach (string file in Directory.GetFiles(installDir, "*", SearchOption.AllDirectories))
+                {
+                    if (!string.IsNullOrWhiteSpace(selfExe) &&
+                        string.Equals(Path.GetFullPath(file), Path.GetFullPath(selfExe), StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    File.SetAttributes(file, FileAttributes.Normal);
+                    File.Delete(file);
+                }
+
+                foreach (string dir in Directory.GetDirectories(installDir))
+                {
+                    Directory.Delete(dir, recursive: true);
+                }
+                return;
+            }
+            catch (IOException) when (attempt < 2)
+            {
+                Thread.Sleep(500);
+            }
+            catch (UnauthorizedAccessException) when (attempt < 2)
+            {
+                Thread.Sleep(500);
+            }
+        }
     }
 
     private static void TerminateRunningSoftScani()
@@ -271,7 +326,7 @@ public partial class SetupWindow : Window
                 try
                 {
                     p.Kill(entireProcessTree: true);
-                    p.WaitForExit(2000);
+                    p.WaitForExit(5000);
                 }
                 catch
                 {
@@ -283,6 +338,7 @@ public partial class SetupWindow : Window
                 }
             }
         }
+        Thread.Sleep(400);
     }
 
     private static void CreateWindowsShortcut(

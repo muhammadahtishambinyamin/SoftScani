@@ -22,8 +22,9 @@
                         <Image Source="/Assets/softscani.png" Stretch="UniformToFill" />
                     </Border>
                     <TextBlock Text="SoftScani" FontSize="21" FontWeight="Bold" Foreground="{StaticResource DynamicsText}" HorizontalAlignment="Center" />
-                    <TextBlock x:Name="TxtSplashStatus" Text="Initializing workspace..." FontSize="12.5" Foreground="{StaticResource DynamicsTextMuted}" HorizontalAlignment="Center" Margin="0,6,0,18" />
-                    <ProgressBar IsIndeterminate="True" Height="4" Width="240" Foreground="{StaticResource DynamicsBlue}" Background="{StaticResource DynamicsBorder}" BorderThickness="0" />
+                    <TextBlock x:Name="TxtSplashStatus" Text="Initializing workspace..." FontSize="12.5" Foreground="{StaticResource DynamicsTextMuted}" HorizontalAlignment="Center" Margin="0,6,0,4" TextWrapping="Wrap" TextAlignment="Center" />
+                    <TextBlock x:Name="TxtSplashSubDetail" Text="" FontSize="11" Foreground="{StaticResource DynamicsBlue}" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,0,0,14" Visibility="Collapsed" />
+                    <ProgressBar x:Name="BarSplash" IsIndeterminate="True" Height="5" Width="260" Foreground="{StaticResource DynamicsBlue}" Background="{StaticResource DynamicsBorder}" BorderThickness="0" />
                 </StackPanel>
             </Border>
         </Grid>
