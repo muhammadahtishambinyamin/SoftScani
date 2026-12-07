@@ -9,17 +9,87 @@ import { AppError } from '../middleware/errorHandler.js';
 
 export const agentRouter = Router();
 
-agentRouter.get('/version', (_req: Request, res: Response) => {
-  const latestVersion = (process.env.AGENT_LATEST_VERSION || '1.0.0').trim();
-  const downloadUrl = (
-    process.env.AGENT_DOWNLOAD_URL ||
-    'https://drive.google.com/uc?export=download&id=1idco2aoECc-H0FkbF7Zw1kZmYMXaiieV'
-  ).trim();
-  const folderUrl = (
-    process.env.AGENT_FOLDER_URL ||
-    'https://drive.google.com/drive/folders/134sMirBmskyhEaPmHBaLXIje-Zqesei9?usp=sharing'
-  ).trim();
-  res.status(200).json({ ok: true, latestVersion, downloadUrl, folderUrl });
+const DEFAULT_AGENT_FOLDER_ID = '134sMirBmskyhEaPmHBaLXIje-Zqesei9';
+const DEFAULT_AGENT_FOLDER_URL = `https://drive.google.com/drive/folders/${DEFAULT_AGENT_FOLDER_ID}?usp=sharing`;
+const DEFAULT_AGENT_DOWNLOAD_URL = 'https://drive.google.com/uc?export=download&id=1idco2aoECc-H0FkbF7Zw1kZmYMXaiieV';
+
+interface CachedReleaseInfo {
+  expiresAt: number;
+  latestVersion: string;
+  downloadUrl: string;
+  folderUrl: string;
+}
+
+let cachedAgentRelease: CachedReleaseInfo | null = null;
+
+function compareSemverDesc(a: string, b: string): number {
+  const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pb[i] ?? 0) - (pa[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+async function resolveLatestAgentRelease(): Promise<{ latestVersion: string; downloadUrl: string; folderUrl: string }> {
+  const folderUrl = (process.env.AGENT_FOLDER_URL || DEFAULT_AGENT_FOLDER_URL).trim();
+  const folderMatch = /\/folders\/([A-Za-z0-9_-]+)/.exec(folderUrl);
+  const folderId = folderMatch?.[1] || DEFAULT_AGENT_FOLDER_ID;
+
+  if (cachedAgentRelease && Date.now() < cachedAgentRelease.expiresAt) {
+    return {
+      latestVersion: cachedAgentRelease.latestVersion,
+      downloadUrl: cachedAgentRelease.downloadUrl,
+      folderUrl: cachedAgentRelease.folderUrl
+    };
+  }
+
+  let latestVersion = (process.env.AGENT_LATEST_VERSION || '1.0.0').trim();
+  let downloadUrl = (process.env.AGENT_DOWNLOAD_URL || DEFAULT_AGENT_DOWNLOAD_URL).trim();
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const resp = await fetch(`https://drive.google.com/embeddedfolderview?id=${folderId}`, {
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+
+    if (resp.ok) {
+      const html = await resp.text();
+      const pattern = /file\/d\/([A-Za-z0-9_-]{20,})[^"]*"[\s\S]{0,450}?SoftScani-Setup-v([0-9]+(?:\.[0-9]+){1,3})\.exe/gi;
+      const found: Array<{ fileId: string; version: string }> = [];
+      let m: RegExpExecArray | null;
+      while ((m = pattern.exec(html)) !== null) {
+        found.push({ fileId: m[1], version: m[2] });
+      }
+      if (found.length > 0) {
+        found.sort((x, y) => compareSemverDesc(x.version, y.version));
+        const newest = found[0];
+        if (!process.env.AGENT_LATEST_VERSION || compareSemverDesc(newest.version, latestVersion) < 0) {
+          latestVersion = newest.version;
+          downloadUrl = `https://drive.google.com/uc?export=download&id=${newest.fileId}`;
+        }
+      }
+    }
+  } catch {
+    // Fall back to configured/default version if Google Drive folder lookup fails transiently
+  }
+
+  cachedAgentRelease = {
+    expiresAt: Date.now() + 2 * 60 * 1000,
+    latestVersion,
+    downloadUrl,
+    folderUrl
+  };
+
+  return { latestVersion, downloadUrl, folderUrl };
+}
+
+agentRouter.get('/version', async (_req: Request, res: Response) => {
+  const release = await resolveLatestAgentRelease();
+  res.status(200).json({ ok: true, ...release });
 });
 
 const uuidSchema = z.string().uuid('Invalid UUID identifier.');

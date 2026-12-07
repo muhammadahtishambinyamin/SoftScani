@@ -128,6 +128,7 @@
             <Border Grid.Row="0" Background="{StaticResource DynamicsBlue}" Padding="18,11">
                 <DockPanel>
                     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                        <Button x:Name="BtnCheckUpdate" Content="Check Update" Click="BtnCheckUpdate_Click" Style="{StaticResource HeaderGhostBtn}" Margin="0,0,6,0" />
                         <Button x:Name="BtnPauseResume" Content="Pause" Click="BtnPauseResume_Click" Style="{StaticResource HeaderGhostBtn}" Margin="0,0,6,0" />
                         <Button Content="Change Shop" Click="BtnSwitchShop_Click" Style="{StaticResource HeaderGhostBtn}" Margin="0,0,6,0" />
                         <Button Content="Sign Out" Click="BtnSignOut_Click" Style="{StaticResource HeaderGhostBtn}" />
@@ -138,7 +139,8 @@
                             <Image Source="/Assets/softscani.png" Stretch="UniformToFill" />
                         </Border>
                         <TextBlock x:Name="TxtServiceShopTitle" Text="SoftScani" Foreground="White" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
-                        <Border x:Name="BadgeConnStatus" Background="{StaticResource DynamicsSuccessBg}" CornerRadius="12" Padding="10,3" Margin="14,0,0,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="TxtAppVersion" Text="v1.0.0" Foreground="#CFE8FF" FontSize="11" VerticalAlignment="Center" Margin="8,2,0,0" />
+                        <Border x:Name="BadgeConnStatus" Background="{StaticResource DynamicsSuccessBg}" CornerRadius="12" Padding="10,3" Margin="12,0,0,0" VerticalAlignment="Center">
                             <TextBlock x:Name="TxtConnBadge" Text="SERVICE ACTIVE" Foreground="{StaticResource DynamicsSuccess}" FontSize="11" FontWeight="Bold" />
                         </Border>
                     </StackPanel>

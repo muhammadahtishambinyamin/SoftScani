@@ -69,9 +69,10 @@ public partial class MainWindow : Window
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
+        TxtAppVersion.Text = $"v{AppUpdateService.GetCurrentVersionString()}";
         ShowScreen("SPLASH");
         TxtSplashStatus.Text = "Checking saved vendor session...";
-        _ = AppUpdateService.CheckAndPromptUpdateAsync(_persistedCreds.ApiBaseUrl);
+        _ = RunStartupUpdateCheckAsync();
         await Task.Delay(750);
 
         if (!_persistedCreds.HasSavedLogin)
@@ -492,6 +493,43 @@ public partial class MainWindow : Window
         finally
         {
             BtnSavePriorities.IsEnabled = true;
+        }
+    }
+
+    private async Task RunStartupUpdateCheckAsync()
+    {
+        var info = await AppUpdateService.CheckAndPromptUpdateAsync(_persistedCreds.ApiBaseUrl, silentOnErrorOrUpToDate: true);
+        if (info is not null &&
+            Version.TryParse(info.LatestVersion.TrimStart('v', 'V'), out var latest) &&
+            Version.TryParse(AppUpdateService.GetCurrentVersionString(), out var current) &&
+            latest > current)
+        {
+            BtnCheckUpdate.Content = $"Update v{info.LatestVersion}";
+        }
+    }
+
+    private async void BtnCheckUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        BtnCheckUpdate.IsEnabled = false;
+        BtnCheckUpdate.Content = "Checking...";
+        try
+        {
+            var info = await AppUpdateService.CheckAndPromptUpdateAsync(_persistedCreds.ApiBaseUrl, silentOnErrorOrUpToDate: false);
+            if (info is not null &&
+                Version.TryParse(info.LatestVersion.TrimStart('v', 'V'), out var latest) &&
+                Version.TryParse(AppUpdateService.GetCurrentVersionString(), out var current) &&
+                latest > current)
+            {
+                BtnCheckUpdate.Content = $"Update v{info.LatestVersion}";
+            }
+            else
+            {
+                BtnCheckUpdate.Content = "Check Update";
+            }
+        }
+        finally
+        {
+            BtnCheckUpdate.IsEnabled = true;
         }
     }
 
