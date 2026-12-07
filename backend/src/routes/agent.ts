@@ -9,6 +9,19 @@ import { AppError } from '../middleware/errorHandler.js';
 
 export const agentRouter = Router();
 
+agentRouter.get('/version', (_req: Request, res: Response) => {
+  const latestVersion = (process.env.AGENT_LATEST_VERSION || '1.0.0').trim();
+  const downloadUrl = (
+    process.env.AGENT_DOWNLOAD_URL ||
+    'https://drive.google.com/uc?export=download&id=1idco2aoECc-H0FkbF7Zw1kZmYMXaiieV'
+  ).trim();
+  const folderUrl = (
+    process.env.AGENT_FOLDER_URL ||
+    'https://drive.google.com/drive/folders/134sMirBmskyhEaPmHBaLXIje-Zqesei9?usp=sharing'
+  ).trim();
+  res.status(200).json({ ok: true, latestVersion, downloadUrl, folderUrl });
+});
+
 const uuidSchema = z.string().uuid('Invalid UUID identifier.');
 
 function extractAgentCredentials(req: Request): { shopId: string; rawSecret: string } {

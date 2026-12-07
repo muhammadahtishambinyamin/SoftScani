@@ -71,6 +71,7 @@ public partial class MainWindow : Window
     {
         ShowScreen("SPLASH");
         TxtSplashStatus.Text = "Checking saved vendor session...";
+        _ = AppUpdateService.CheckAndPromptUpdateAsync(_persistedCreds.ApiBaseUrl);
         await Task.Delay(750);
 
         if (!_persistedCreds.HasSavedLogin)

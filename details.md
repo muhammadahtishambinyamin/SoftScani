@@ -1695,3 +1695,10 @@ sk_live_b11d0a72d320307ed7d1681250f730651be244ec
 
 
 dotnet run --project WindowApp\SoftScani.PrintAgent.csproj -c Release
+
+
+
+
+git add .
+git commit -m "Update portal routes (/fatima, /zzz) and WindowApp production URL"
+git push origin main

@@ -14,7 +14,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyDescriptionAttribute("SoftScani Windows Installer")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+0bbc85bfc7c5320b91ede568a4b2006b2de880a4")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+813c1d9785f5bd38da6d40508eacbe3d01a6eee3")]
 [assembly: System.Reflection.AssemblyProductAttribute("SoftScani Setup")]
 [assembly: System.Reflection.AssemblyTitleAttribute("SoftScani-Setup-v1.0.0")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
