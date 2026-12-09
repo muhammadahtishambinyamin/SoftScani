@@ -37,6 +37,7 @@ BEGIN
         FROM pg_constraint
         WHERE conrelid = 'public.tb_print_jobs'::regclass
           AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%status%'
           AND pg_get_constraintdef(oid) ILIKE '%PENDING_APPROVAL%'
     LOOP
         EXECUTE format('ALTER TABLE public.tb_print_jobs DROP CONSTRAINT %I', v_con.conname);
@@ -307,3 +308,9 @@ FROM public.tb_print_jobs j
 JOIN public.tb_shops s ON s.id = j.shop_id
 WHERE j.status IN ('PENDING_APPROVAL','HOLD_FOR_EDIT','APPROVED','PRINTING','FAILED')
 ORDER BY j.queue_position_ts ASC;
+
+ALTER VIEW public.vw_vendor_queue_fifo SET (security_invoker = true);
+
+GRANT SELECT ON public.vw_vendor_queue_fifo TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.pr_get_public_kiosk_shop(TEXT) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.pr_submit_print_job(UUID, TEXT, INT, INT, INT, BOOLEAN, BOOLEAN, TEXT, TEXT, TEXT, JSONB) TO anon, authenticated, service_role;

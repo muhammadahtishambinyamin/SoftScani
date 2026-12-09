@@ -4,7 +4,7 @@ const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 
 /**
  * Enforces 12-hour maximum retention in Supabase Storage for any unprinted,
- * cancelled, failed, or expired print job files, and expires stale pending jobs.
+ * cancelled, failed, held, or expired print job files, and expires stale pending/held jobs.
  */
 export async function purgeExpiredPrintFiles12h(): Promise<{ removedFiles: number; expiredJobs: number }> {
   const supabase = getSupabaseAdmin();
@@ -13,8 +13,8 @@ export async function purgeExpiredPrintFiles12h(): Promise<{ removedFiles: numbe
   const { data: oldFiles, error: fetchErr } = await supabase
     .from('tb_print_job_files')
     .select('id, job_id, storage_bucket, storage_path')
+    .eq('storage_status', 'ACTIVE')
     .lt('created_at', cutoffIso)
-    .not('storage_path', 'is', null)
     .limit(500);
 
   if (fetchErr) {
@@ -48,22 +48,22 @@ export async function purgeExpiredPrintFiles12h(): Promise<{ removedFiles: numbe
   if (fileIds.length > 0) {
     const { error: updFileErr } = await supabase
       .from('tb_print_job_files')
-      .update({ storage_path: null })
+      .update({ storage_status: 'EXPIRED', purged_at: new Date().toISOString() })
       .in('id', fileIds);
     if (updFileErr) {
-      console.error('[12h-cleanup] Failed to clear storage_path on purged files:', updFileErr.message);
+      console.error('[12h-cleanup] Failed to mark purged files as EXPIRED:', updFileErr.message);
     }
   }
 
   const { data: expiredData, error: expErr } = await supabase
     .from('tb_print_jobs')
     .update({ status: 'EXPIRED' })
-    .eq('status', 'PENDING_APPROVAL')
+    .in('status', ['PENDING_APPROVAL', 'HOLD_FOR_EDIT'])
     .lt('created_at', cutoffIso)
     .select('id');
 
   if (expErr) {
-    console.error('[12h-cleanup] Failed to expire stale pending jobs:', expErr.message);
+    console.error('[12h-cleanup] Failed to expire stale pending/held jobs:', expErr.message);
   }
 
   const expiredJobs = expiredData?.length ?? 0;

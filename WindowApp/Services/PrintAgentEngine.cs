@@ -374,14 +374,15 @@ public sealed class PrintAgentEngine : IDisposable
         try
         {
             int evenCount = totalRendered / 2;
+            int totalFlipSheets = evenCount * Math.Max(1, job.Copies);
             EmitLog("WARN", $"[MANUAL DUPLEX PASS 1] Printing odd pages to {selectedPrinter.DisplayName} ({selectedPrinter.EffectivePrinterType})...");
             PdfSilentPrinter.PrintManualDuplexPass(job, filesInMemory, selectedPrinter.OsPrinterName, oddPassOnly: true);
 
             bool shouldContinue = await WaitInSerializedBeepQueueAsync(
                 selectedPrinter,
                 job,
-                sheetsToReinsert: evenCount,
-                evenCount,
+                sheetsToReinsert: totalFlipSheets,
+                evenCount * Math.Max(1, job.Copies),
                 ct
             );
 
