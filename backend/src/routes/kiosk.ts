@@ -108,8 +108,12 @@ kioskRouter.get('/manifest.webmanifest', (req: Request, res: Response) => {
               '.pdf',
               '.doc',
               '.docx',
+              '.ppt',
+              '.pptx',
               'application/msword',
-              'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+              'application/vnd.ms-powerpoint',
+              'application/vnd.openxmlformats-officedocument.presentationml.presentation'
             ]
           }
         ]
@@ -167,8 +171,8 @@ const submitJobSchema = z.object({
     .array(
       z.object({
         original_filename: z.string().min(1),
-        source_format: z.enum(['PDF', 'DOCX', 'DOC', 'IMAGE_JPEG', 'IMAGE_PNG', 'IMAGE_WEBP', 'OTHER']),
-        stored_format: z.enum(['PDF', 'IMAGE_JPEG', 'IMAGE_PNG', 'DOCX']),
+        source_format: z.enum(['PDF', 'DOCX', 'DOC', 'PPTX', 'PPT', 'IMAGE_JPEG', 'IMAGE_PNG', 'IMAGE_WEBP', 'OTHER']),
+        stored_format: z.enum(['PDF', 'IMAGE_JPEG', 'IMAGE_PNG', 'DOCX', 'DOC', 'PPTX', 'PPT']),
         mime_type: z.string().min(1),
         file_size_bytes: z.coerce.number().int().positive(),
         page_count: z.coerce.number().int().min(1),

@@ -1,7 +1,19 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using SoftScani.PrintAgent.Models;
 
 namespace SoftScani.PrintAgent.Services;
+
+public sealed class ManualDuplexPromptArgs
+{
+    public string PrinterName { get; init; } = string.Empty;
+    public string PrinterPoolType { get; init; } = "B&W";
+    public string CustomerDisplayLabel { get; init; } = string.Empty;
+    public int TokenNumber { get; init; }
+    public int SheetsToReinsert { get; init; }
+    public int EvenPagesCount { get; init; }
+    public Func<bool, Task> ResolveCallback { get; init; } = _ => Task.CompletedTask;
+}
 
 public sealed class PrintAgentStatusSnapshot
 {
@@ -29,6 +41,8 @@ public sealed class PrintAgentEngine : IDisposable
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
     private readonly SemaphoreSlim _cycleLock = new(1, 1);
+    private readonly SemaphoreSlim _beepQueueLock = new(1, 1);
+    private readonly ConcurrentDictionary<string, byte> _pausedPrintersForFlip = new(StringComparer.OrdinalIgnoreCase);
 
     private AgentConfig _activeConfig = new();
     private volatile bool _isPaused;
@@ -40,6 +54,7 @@ public sealed class PrintAgentEngine : IDisposable
 
     public event Action<AgentLogEntry>? OnLog;
     public event Action<PrintAgentStatusSnapshot>? OnStatusUpdated;
+    public event Action<ManualDuplexPromptArgs?>? OnManualDuplexPrompt;
 
     public AgentConfig CurrentConfig => _activeConfig;
     public bool IsPaused => _isPaused;
@@ -303,6 +318,12 @@ public sealed class PrintAgentEngine : IDisposable
             return;
         }
 
+        // If THIS printer is paused waiting for a manual duplex flip, hold jobs ONLY for this printer while others keep working!
+        if (_pausedPrintersForFlip.ContainsKey(selectedPrinter.OsPrinterName))
+        {
+            return;
+        }
+
         try
         {
             bool claimed = await _api.ClaimJobAsync(_activeConfig, job.JobId, selectedPrinter.OsPrinterName, ct);
@@ -318,24 +339,140 @@ public sealed class PrintAgentEngine : IDisposable
                 filesInMemory.Add((f, fileBytes));
             }
 
-            PdfSilentPrinter.PrintJobInMemory(job, filesInMemory, selectedPrinter.OsPrinterName);
+            int totalRendered = PdfSilentPrinter.GetRenderedPageCount(filesInMemory);
+            bool needsManualDuplex = job.IsDuplex && !selectedPrinter.SupportsDuplex && totalRendered > 1;
 
-            for (int i = 0; i < filesInMemory.Count; i++)
+            if (!needsManualDuplex)
             {
-                Array.Clear(filesInMemory[i].Bytes, 0, filesInMemory[i].Bytes.Length);
+                PdfSilentPrinter.PrintJobInMemory(job, filesInMemory, selectedPrinter.OsPrinterName);
+                ClearFileMemory(filesInMemory);
+                await _api.CompleteJobAsync(_activeConfig, job.JobId, selectedPrinter.OsPrinterName, ct);
+                Interlocked.Increment(ref _jobsPrintedSession);
+                EmitLog("SUCCESS", $"Completed & purged cloud storage for {job.CustomerDisplayLabel}.");
+                EmitSnapshot();
+                return;
             }
-            filesInMemory.Clear();
 
-            await _api.CompleteJobAsync(_activeConfig, job.JobId, selectedPrinter.OsPrinterName, ct);
-            Interlocked.Increment(ref _jobsPrintedSession);
-            EmitLog("SUCCESS", $"Completed & purged cloud storage for {job.CustomerDisplayLabel}.");
-            EmitSnapshot();
+            // Lock ONLY this printer and execute Pass 1 + serialized beep prompt on a background task so other printers never stall!
+            _pausedPrintersForFlip[selectedPrinter.OsPrinterName] = 1;
+            _ = Task.Run(() => RunManualDuplexWorkflowAsync(job, selectedPrinter, filesInMemory, totalRendered, ct), ct);
         }
         catch (Exception ex)
         {
             EmitLog("ERROR", $"Print error on {job.CustomerDisplayLabel}: {ex.Message}");
             try { await _api.FailJobAsync(_activeConfig, job.JobId, ex.Message, ct); } catch { /* ignore */ }
         }
+    }
+
+    private async Task RunManualDuplexWorkflowAsync(
+        ApprovedJobDto job,
+        RemotePrinterConfigDto selectedPrinter,
+        List<(JobFileDto Meta, byte[] Bytes)> filesInMemory,
+        int totalRendered,
+        CancellationToken ct)
+    {
+        try
+        {
+            int evenCount = totalRendered / 2;
+            EmitLog("WARN", $"[MANUAL DUPLEX PASS 1] Printing odd pages to {selectedPrinter.DisplayName} ({selectedPrinter.EffectivePrinterType})...");
+            PdfSilentPrinter.PrintManualDuplexPass(job, filesInMemory, selectedPrinter.OsPrinterName, oddPassOnly: true);
+
+            bool shouldContinue = await WaitInSerializedBeepQueueAsync(
+                selectedPrinter,
+                job,
+                sheetsToReinsert: evenCount,
+                evenCount,
+                ct
+            );
+
+            if (!shouldContinue)
+            {
+                throw new InvalidOperationException("Manual duplex cancelled by operator.");
+            }
+
+            EmitLog("INFO", $"[MANUAL DUPLEX PASS 2] Printing {evenCount} back side(s) on {selectedPrinter.DisplayName}...");
+            PdfSilentPrinter.PrintManualDuplexPass(job, filesInMemory, selectedPrinter.OsPrinterName, oddPassOnly: false);
+
+            await _api.CompleteJobAsync(_activeConfig, job.JobId, selectedPrinter.OsPrinterName, ct);
+            Interlocked.Increment(ref _jobsPrintedSession);
+            EmitLog("SUCCESS", $"Completed manual duplex print for {job.CustomerDisplayLabel} on {selectedPrinter.DisplayName}.");
+            EmitSnapshot();
+        }
+        catch (Exception ex)
+        {
+            EmitLog("ERROR", $"Manual duplex failed on {selectedPrinter.DisplayName}: {ex.Message}");
+            try { await _api.FailJobAsync(_activeConfig, job.JobId, ex.Message, CancellationToken.None); } catch { /* ignore */ }
+        }
+        finally
+        {
+            ClearFileMemory(filesInMemory);
+            _pausedPrintersForFlip.TryRemove(selectedPrinter.OsPrinterName, out _);
+        }
+    }
+
+    private async Task<bool> WaitInSerializedBeepQueueAsync(
+        RemotePrinterConfigDto printer,
+        ApprovedJobDto job,
+        int sheetsToReinsert,
+        int evenCount,
+        CancellationToken ct)
+    {
+        await _beepQueueLock.WaitAsync(ct);
+        try
+        {
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            OnManualDuplexPrompt?.Invoke(new ManualDuplexPromptArgs
+            {
+                PrinterName = printer.DisplayName,
+                PrinterPoolType = printer.EffectivePrinterType,
+                CustomerDisplayLabel = job.CustomerDisplayLabel,
+                TokenNumber = job.TokenNumber,
+                SheetsToReinsert = sheetsToReinsert,
+                EvenPagesCount = evenCount,
+                ResolveCallback = (proceed) =>
+                {
+                    tcs.TrySetResult(proceed);
+                    return Task.CompletedTask;
+                }
+            });
+
+            PlayAlertBeepTriple();
+            using var reg = ct.Register(() => tcs.TrySetCanceled());
+            return await tcs.Task;
+        }
+        finally
+        {
+            OnManualDuplexPrompt?.Invoke(null);
+            _beepQueueLock.Release();
+        }
+    }
+
+    public static void PlayAlertBeepTriple()
+    {
+        Task.Run(() =>
+        {
+            try
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    Console.Beep(1180, 190);
+                    Thread.Sleep(110);
+                }
+            }
+            catch
+            {
+                System.Media.SystemSounds.Exclamation.Play();
+            }
+        });
+    }
+
+    private static void ClearFileMemory(List<(JobFileDto Meta, byte[] Bytes)> filesInMemory)
+    {
+        for (int i = 0; i < filesInMemory.Count; i++)
+        {
+            Array.Clear(filesInMemory[i].Bytes, 0, filesInMemory[i].Bytes.Length);
+        }
+        filesInMemory.Clear();
     }
 
     private void EmitLog(string level, string message)

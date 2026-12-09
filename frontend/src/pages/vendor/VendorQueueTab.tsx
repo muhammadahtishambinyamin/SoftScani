@@ -2,9 +2,14 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import {
   faCheck,
+  faDownload,
+  faEye,
+  faIdCard,
   faPenToSquare,
   faRotateLeft,
+  faSliders,
   faSpinner,
+  faUpload,
   faVolumeHigh,
   faXmark
 } from '@fortawesome/free-solid-svg-icons';
@@ -12,7 +17,16 @@ import { DataGridColumn, DataGridTemplate } from '../../components/templates/Dat
 import { ErrorAlertBanner } from '../../components/templates/ErrorAlertBanner';
 import { ModalTemplate } from '../../components/templates/ModalTemplate';
 import { apiRequest } from '../../lib/apiClient';
+import { generateUuid } from '../../lib/crypto';
+import {
+  compileImagesToPdf,
+  countPdfFilePages,
+  extractJobIdFromPdfFile,
+  renderPdfFileToScannedPages,
+  tagPdfWithJobId
+} from '../../lib/pdfProcessor';
 import { supabase } from '../../lib/supabase';
+import { IdCardStudioModal } from './IdCardStudioModal';
 import { AccountMappingSetting, CoaAccount, QueueJobRow, VendorUserProfile } from './types';
 
 function playArrivalChime(): void {
@@ -91,9 +105,39 @@ export function VendorQueueTab({
 
   const [reversingJob, setReversingJob] = useState<QueueJobRow | null>(null);
 
+  // Configurable Queue Tools (hideable per operator/browser so screen stays uncluttered)
+  const [showPreviewBtn, setShowPreviewBtn] = useState(() => localStorage.getItem('ss_q_show_preview') !== 'false');
+  const [showIdEditBtn, setShowIdEditBtn] = useState(() => localStorage.getItem('ss_q_show_edit') !== 'false');
+  const [showDownloadBtn, setShowDownloadBtn] = useState(() => localStorage.getItem('ss_q_show_download') !== 'false');
+  const [showToolConfig, setShowToolConfig] = useState(false);
+
+  const [dragOverZone, setDragOverZone] = useState(false);
+  const [reuploading, setReuploading] = useState(false);
+  const [pendingManualAssignFile, setPendingManualAssignFile] = useState<File | null>(null);
+  const [manualAssignJobId, setManualAssignJobId] = useState('');
+
+  const [previewModal, setPreviewModal] = useState<{ title: string; url: string; format: string; filename: string } | null>(null);
+  const [idCardEditTarget, setIdCardEditTarget] = useState<{ job: QueueJobRow; pageUrls: string[] } | null>(null);
+
   const canApprove = user.is_owner || Boolean(user.permissions.JOB_APPROVAL?.can_approve);
   const canReject = user.is_owner || Boolean(user.permissions.JOB_REJECTION_REVERSAL?.can_edit);
   const canReverse = user.is_owner || Boolean(user.permissions.JOB_REJECTION_REVERSAL?.can_reverse);
+
+  function toggleQueueTool(key: 'preview' | 'edit' | 'download') {
+    if (key === 'preview') {
+      const next = !showPreviewBtn;
+      setShowPreviewBtn(next);
+      localStorage.setItem('ss_q_show_preview', String(next));
+    } else if (key === 'edit') {
+      const next = !showIdEditBtn;
+      setShowIdEditBtn(next);
+      localStorage.setItem('ss_q_show_edit', String(next));
+    } else {
+      const next = !showDownloadBtn;
+      setShowDownloadBtn(next);
+      localStorage.setItem('ss_q_show_download', String(next));
+    }
+  }
 
   const cashBankAccounts = useMemo(
     () => coa.filter((c) => c.account_category === 'CASH' || c.account_category === 'BANK_WALLET'),
@@ -151,7 +195,7 @@ export function VendorQueueTab({
   }, [shopId, token, defaultCashId]);
 
   const ACTIVE_STATUSES = useMemo(
-    () => new Set(['PENDING_APPROVAL', 'APPROVED', 'PRINTING', 'FAILED']),
+    () => new Set(['PENDING_APPROVAL', 'HOLD_FOR_EDIT', 'APPROVED', 'PRINTING', 'FAILED']),
     []
   );
 
@@ -401,21 +445,250 @@ export function VendorQueueTab({
     }
   }
 
+  async function computeShortJobTag(jobId: string): Promise<string> {
+    const data = new TextEncoder().encode(jobId);
+    const hashBuf = await crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(hashBuf))
+      .slice(0, 4)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+
+  async function handleHoldAndDownload(job: QueueJobRow) {
+    setErrorMsg(null);
+    setBusyJobId(job.job_id);
+    try {
+      const res = await apiRequest<{
+        ok: true;
+        job: Record<string, unknown>;
+        file: {
+          signed_url: string;
+          download_filename: string;
+          stored_format: string;
+          mime_type: string;
+        };
+      }>(`/api/vendor/jobs/${job.job_id}/hold-download`, {
+        method: 'POST',
+        token,
+        body: {}
+      });
+
+      if (res.job) applyJobStatePatch(res.job, false);
+
+      const fileResp = await fetch(res.file.signed_url);
+      if (!fileResp.ok) throw new Error('Unable to download file from storage.');
+      let blob = await fileResp.blob();
+
+      if (
+        res.file.stored_format === 'PDF' ||
+        res.file.download_filename.toLowerCase().endsWith('.pdf')
+      ) {
+        blob = await tagPdfWithJobId(blob, job.job_id);
+      }
+
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = res.file.download_filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Download & hold failed.');
+    } finally {
+      setBusyJobId(null);
+    }
+  }
+
+  async function handleOpenPreview(job: QueueJobRow) {
+    setErrorMsg(null);
+    setBusyJobId(job.job_id);
+    try {
+      const res = await apiRequest<{
+        ok: true;
+        file: { signed_url: string; stored_format: string; original_filename: string };
+      }>(`/api/vendor/jobs/${job.job_id}/file-url`, { token });
+      setPreviewModal({
+        title: `${job.customer_display_label} — ${res.file.original_filename}`,
+        url: res.file.signed_url,
+        format: res.file.stored_format,
+        filename: res.file.original_filename
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Preview unavailable.');
+    } finally {
+      setBusyJobId(null);
+    }
+  }
+
+  async function handleOpenIdCardStudio(job: QueueJobRow) {
+    setErrorMsg(null);
+    setBusyJobId(job.job_id);
+    try {
+      const res = await apiRequest<{
+        ok: true;
+        file: { signed_url: string; stored_format: string; original_filename: string };
+      }>(`/api/vendor/jobs/${job.job_id}/file-url`, { token });
+
+      let pageUrls: string[] = [];
+      if (res.file.stored_format === 'PDF' || res.file.original_filename.toLowerCase().endsWith('.pdf')) {
+        const resp = await fetch(res.file.signed_url);
+        const blob = await resp.blob();
+        const fileObj = new File([blob], res.file.original_filename, { type: 'application/pdf' });
+        const pages = await renderPdfFileToScannedPages(fileObj, generateUuid);
+        pageUrls = pages.map((p) => p.previewUrl);
+      } else if (res.file.stored_format === 'IMAGE_JPEG' || res.file.stored_format === 'IMAGE_PNG') {
+        pageUrls = [res.file.signed_url];
+      }
+      setIdCardEditTarget({ job, pageUrls });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load document for ID Card Studio.');
+    } finally {
+      setBusyJobId(null);
+    }
+  }
+
+  async function uploadAndReplaceJobFile(
+    targetJob: QueueJobRow,
+    editedFileOrBlob: File | Blob,
+    filename: string,
+    pageCountOverride?: number,
+    duplexOverride?: boolean,
+    colorOverride?: boolean
+  ) {
+    setReuploading(true);
+    setErrorMsg(null);
+    try {
+      let uploadBlob: Blob = editedFileOrBlob;
+      let finalName = filename;
+      let pageCount = pageCountOverride ?? 1;
+      let storedFormat: 'PDF' | 'DOCX' | 'DOC' | 'PPTX' | 'PPT' = 'PDF';
+      let mimeType = 'application/pdf';
+
+      const lower = filename.toLowerCase();
+      if (editedFileOrBlob instanceof File && editedFileOrBlob.type.startsWith('image/')) {
+        const imgUrl = URL.createObjectURL(editedFileOrBlob);
+        uploadBlob = await compileImagesToPdf([
+          {
+            id: generateUuid(),
+            name: filename,
+            previewUrl: imgUrl,
+            sourceBlob: editedFileOrBlob,
+            rotation: 0,
+            filter: 'ORIGINAL',
+            brightness: 100,
+            contrast: 100
+          }
+        ]);
+        finalName = `${filename.replace(/\.[^.]+$/, '')}.pdf`;
+        pageCount = 1;
+      } else if (lower.endsWith('.pdf') || editedFileOrBlob.type === 'application/pdf') {
+        if (!pageCountOverride && editedFileOrBlob instanceof File) {
+          pageCount = await countPdfFilePages(editedFileOrBlob);
+        }
+        storedFormat = 'PDF';
+        mimeType = 'application/pdf';
+      } else if (lower.endsWith('.docx')) {
+        storedFormat = 'DOCX';
+        mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      } else if (lower.endsWith('.doc')) {
+        storedFormat = 'DOC';
+        mimeType = 'application/msword';
+      } else if (lower.endsWith('.pptx')) {
+        storedFormat = 'PPTX';
+        mimeType = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+      } else if (lower.endsWith('.ppt')) {
+        storedFormat = 'PPT';
+        mimeType = 'application/vnd.ms-powerpoint';
+      }
+
+      const ext = storedFormat.toLowerCase();
+      const storagePath = `${shopId}/${generateUuid()}/${Date.now()}.${ext}`;
+      const { error: upErr } = await supabase.storage
+        .from('ephemeral-print-jobs')
+        .upload(storagePath, uploadBlob, { contentType: mimeType, upsert: false });
+      if (upErr) throw new Error(`Upload failed: ${upErr.message}`);
+
+      const res = await apiRequest<{ ok: true; job: Record<string, unknown> & { gross_amount: number } }>(
+        `/api/vendor/jobs/${targetJob.job_id}/replace-file`,
+        {
+          method: 'POST',
+          token,
+          body: {
+            storage_path: storagePath,
+            original_filename: finalName,
+            mime_type: mimeType,
+            stored_format: storedFormat,
+            file_size_bytes: uploadBlob.size,
+            page_count: pageCount,
+            ...(duplexOverride !== undefined ? { is_duplex: duplexOverride } : {}),
+            ...(colorOverride !== undefined ? { is_color: colorOverride } : {})
+          }
+        }
+      );
+
+      updateRowDraft(targetJob, { amountText: String(Number(res.job.gross_amount)) });
+      applyJobStatePatch(res.job, false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to replace edited document.');
+    } finally {
+      setReuploading(false);
+    }
+  }
+
+  async function handleDroppedReupload(file: File) {
+    setErrorMsg(null);
+    const tagMatch = /__ssj_([0-9a-f]{8})/i.exec(file.name);
+    if (tagMatch) {
+      const targetTag = tagMatch[1].toLowerCase();
+      for (const j of activeQueue) {
+        const tag = await computeShortJobTag(j.job_id);
+        if (tag === targetTag) {
+          await uploadAndReplaceJobFile(j, file, file.name);
+          return;
+        }
+      }
+    }
+
+    if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
+      const embeddedJobId = await extractJobIdFromPdfFile(file);
+      if (embeddedJobId) {
+        const found = activeQueue.find((j) => j.job_id === embeddedJobId);
+        if (found) {
+          await uploadAndReplaceJobFile(found, file, file.name);
+          return;
+        }
+      }
+    }
+
+    const candidates = activeQueue.filter((j) => j.status === 'HOLD_FOR_EDIT' || j.status === 'PENDING_APPROVAL');
+    if (candidates.length === 0) {
+      setErrorMsg('No active HOLD_FOR_EDIT or PENDING_APPROVAL job found to match this file.');
+      return;
+    }
+    const heldFirst = candidates.find((j) => j.status === 'HOLD_FOR_EDIT') ?? candidates[0];
+    setManualAssignJobId(heldFirst.job_id);
+    setPendingManualAssignFile(file);
+  }
+
   const pendingCount = activeQueue.filter((j) => j.status === 'PENDING_APPROVAL').length;
+  const heldCount = activeQueue.filter((j) => j.status === 'HOLD_FOR_EDIT').length;
   const printingCount = activeQueue.filter((j) => j.status === 'APPROVED' || j.status === 'PRINTING').length;
   const failedCount = activeQueue.filter((j) => j.status === 'FAILED').length;
   const pendingValue = activeQueue
     .filter((j) => j.status === 'PENDING_APPROVAL')
     .reduce((sum, j) => sum + Number(j.gross_amount), 0);
 
-  // Priority Sorting: PENDING_APPROVAL always on top (FIFO), followed by FAILED, APPROVED, PRINTING in sequence
+  // Priority Sorting: PENDING_APPROVAL always on top (FIFO), followed by HOLD_FOR_EDIT, FAILED, APPROVED, PRINTING
   const sortedActiveQueue = useMemo(() => {
     const rank = (status: string): number => {
       if (status === 'PENDING_APPROVAL') return 0;
-      if (status === 'FAILED') return 1;
-      if (status === 'APPROVED') return 2;
-      if (status === 'PRINTING') return 3;
-      return 4;
+      if (status === 'HOLD_FOR_EDIT') return 1;
+      if (status === 'FAILED') return 2;
+      if (status === 'APPROVED') return 3;
+      if (status === 'PRINTING') return 4;
+      return 5;
     };
     return [...activeQueue].sort((a, b) => {
       const ra = rank(a.status);
@@ -436,12 +709,18 @@ export function VendorQueueTab({
             className={`inline-block px-2 py-0.5 text-[10px] font-bold tracking-wide rounded-dynamics ${
               r.status === 'PENDING_APPROVAL'
                 ? 'bg-dynamics-warning text-white shadow-sm'
+                : r.status === 'HOLD_FOR_EDIT'
+                ? 'bg-[#8764B8] text-white shadow-sm'
                 : r.status === 'APPROVED' || r.status === 'PRINTING'
                 ? 'bg-dynamics-blueLight text-dynamics-blueDark'
                 : 'bg-dynamics-danger text-white'
             }`}
           >
-            {r.status === 'PENDING_APPROVAL' ? 'PENDING APPROVAL' : r.status}
+            {r.status === 'PENDING_APPROVAL'
+              ? 'PENDING APPROVAL'
+              : r.status === 'HOLD_FOR_EDIT'
+              ? 'HOLD · EDITING'
+              : r.status}
           </span>
         </div>
       )
@@ -615,8 +894,57 @@ export function VendorQueueTab({
       align: 'right',
       render: (r) => {
         const isBusy = busyJobId === r.job_id;
+        const canModifyFile = r.status === 'PENDING_APPROVAL' || r.status === 'HOLD_FOR_EDIT';
         return (
-          <div className="inline-flex gap-1.5">
+          <div className="inline-flex flex-wrap justify-end gap-1">
+            {canModifyFile && showPreviewBtn && (
+              <button
+                type="button"
+                disabled={isBusy}
+                title="Preview Uploaded File"
+                onClick={() => void handleOpenPreview(r)}
+                className="dynamics-btn-secondary py-1.5 px-2 text-xs"
+              >
+                <FontAwesomeIcon icon={faEye} />
+              </button>
+            )}
+            {canModifyFile && showIdEditBtn && (
+              <button
+                type="button"
+                disabled={isBusy}
+                title="ID Card 2x4 Duplex Studio"
+                onClick={() => void handleOpenIdCardStudio(r)}
+                className="dynamics-btn-secondary py-1.5 px-2 text-xs"
+              >
+                <FontAwesomeIcon icon={faIdCard} /> ID Card
+              </button>
+            )}
+            {canModifyFile && showDownloadBtn && (
+              <button
+                type="button"
+                disabled={isBusy}
+                title="Download & Hold This Job for External Edit"
+                onClick={() => void handleHoldAndDownload(r)}
+                className="dynamics-btn-secondary py-1.5 px-2 text-xs"
+              >
+                <FontAwesomeIcon icon={faDownload} /> {r.status === 'HOLD_FOR_EDIT' ? 'Re-Download' : 'Download'}
+              </button>
+            )}
+            {r.status === 'HOLD_FOR_EDIT' && (
+              <label className="dynamics-btn-primary py-1.5 px-2.5 text-xs cursor-pointer">
+                <FontAwesomeIcon icon={faUpload} /> Re-Upload
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf,image/*,.doc,.docx,.ppt,.pptx"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void uploadAndReplaceJobFile(r, f, f.name);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            )}
             {r.status === 'PENDING_APPROVAL' && canApprove && (
               <button
                 type="button"
@@ -628,7 +956,7 @@ export function VendorQueueTab({
                 <span>{isBusy ? 'Approving...' : 'Approve & Print'}</span>
               </button>
             )}
-            {r.status === 'PENDING_APPROVAL' && canReject && (
+            {(r.status === 'PENDING_APPROVAL' || r.status === 'HOLD_FOR_EDIT') && canReject && (
               <button
                 type="button"
                 disabled={isBusy}
@@ -724,6 +1052,77 @@ export function VendorQueueTab({
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOverZone(true);
+          }}
+          onDragLeave={() => setDragOverZone(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOverZone(false);
+            const f = e.dataTransfer.files?.[0];
+            if (f) void handleDroppedReupload(f);
+          }}
+          className={`flex-1 min-w-[260px] px-3.5 py-2 border-2 border-dashed rounded-dynamics flex flex-wrap items-center justify-between gap-2 text-xs transition ${
+            dragOverZone
+              ? 'border-dynamics-blue bg-dynamics-blueLight/30'
+              : heldCount > 0
+              ? 'border-[#8764B8] bg-[#8764B8]/10'
+              : 'border-dynamics-border bg-dynamics-surface'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <FontAwesomeIcon icon={reuploading ? faSpinner : faUpload} spin={reuploading} className="text-dynamics-blue" />
+            <span>
+              <strong>Edited File Dropzone:</strong> Drag &amp; drop edited PDF/file here to auto-match &amp; resume job
+              {heldCount > 0 ? ` (${heldCount} job on hold)` : ''}.
+            </span>
+          </div>
+          <label className="dynamics-btn-secondary py-1 px-2.5 text-xs cursor-pointer">
+            <span>Browse Edited File</span>
+            <input
+              type="file"
+              accept="application/pdf,.pdf,image/*,.doc,.docx,.ppt,.pptx"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleDroppedReupload(f);
+                e.target.value = '';
+              }}
+            />
+          </label>
+        </div>
+
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setShowToolConfig(!showToolConfig)}
+            className="dynamics-btn-secondary py-2 px-3 text-xs"
+          >
+            <FontAwesomeIcon icon={faSliders} /> Queue Tools
+          </button>
+          {showToolConfig && (
+            <div className="absolute right-0 mt-1 w-52 p-3 bg-white border border-dynamics-border rounded-dynamics shadow-lg z-20 space-y-2 text-xs">
+              <div className="font-semibold text-dynamics-text">Show Queue Buttons</div>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={showPreviewBtn} onChange={() => toggleQueueTool('preview')} />
+                <span>Preview Button</span>
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={showIdEditBtn} onChange={() => toggleQueueTool('edit')} />
+                <span>ID Card / Edit Button</span>
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={showDownloadBtn} onChange={() => toggleQueueTool('download')} />
+                <span>Download &amp; Hold Button</span>
+              </label>
+            </div>
+          )}
+        </div>
+      </div>
+
       <DataGridTemplate
         columns={queueColumns}
         rows={queueStatusFilter === 'ALL' ? sortedActiveQueue : sortedActiveQueue.filter((j) => j.status === queueStatusFilter)}
@@ -733,6 +1132,8 @@ export function VendorQueueTab({
         rowClassName={(r) =>
           r.status === 'PENDING_APPROVAL'
             ? 'bg-dynamics-warningBg/35 shadow-[inset_4px_0_0_#D83B01]'
+            : r.status === 'HOLD_FOR_EDIT'
+            ? 'bg-[#8764B8]/15 shadow-[inset_4px_0_0_#8764B8]'
             : r.status === 'FAILED'
             ? 'bg-dynamics-dangerBg/35 shadow-[inset_4px_0_0_#A4262C]'
             : ''
@@ -747,6 +1148,7 @@ export function VendorQueueTab({
           >
             <option value="ALL">All Queue Statuses (Pending Top)</option>
             <option value="PENDING_APPROVAL">PENDING_APPROVAL</option>
+            <option value="HOLD_FOR_EDIT">HOLD_FOR_EDIT (Editing)</option>
             <option value="APPROVED">APPROVED</option>
             <option value="PRINTING">PRINTING</option>
             <option value="FAILED">FAILED</option>
@@ -819,6 +1221,87 @@ export function VendorQueueTab({
         onSuccess={(updatedJob) => {
           setReversingJob(null);
           if (updatedJob) applyJobStatePatch(updatedJob, false);
+        }}
+      />
+
+      {/* Fallback Picker if operator renamed edited file and stripped PDF metadata */}
+      <ModalTemplate
+        open={Boolean(pendingManualAssignFile)}
+        title="Match Edited File to Held Job"
+        onClose={() => setPendingManualAssignFile(null)}
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-3 text-xs">
+          <p className="text-dynamics-textMuted">
+            File <strong>{pendingManualAssignFile?.name}</strong> does not contain a job tag. Select which held/pending job to update:
+          </p>
+          <select
+            className="dynamics-input"
+            value={manualAssignJobId}
+            onChange={(e) => setManualAssignJobId(e.target.value)}
+          >
+            {activeQueue
+              .filter((j) => j.status === 'HOLD_FOR_EDIT' || j.status === 'PENDING_APPROVAL')
+              .map((j) => (
+                <option key={j.job_id} value={j.job_id}>
+                  {j.customer_display_label} ({j.status})
+                </option>
+              ))}
+          </select>
+          <div className="flex justify-end gap-2 pt-2 border-t border-dynamics-border">
+            <button type="button" onClick={() => setPendingManualAssignFile(null)} className="dynamics-btn-secondary">Cancel</button>
+            <button
+              type="button"
+              onClick={() => {
+                const target = activeQueue.find((j) => j.job_id === manualAssignJobId);
+                const f = pendingManualAssignFile;
+                setPendingManualAssignFile(null);
+                if (target && f) void uploadAndReplaceJobFile(target, f, f.name);
+              }}
+              className="dynamics-btn-primary"
+            >
+              Upload &amp; Resume Job
+            </button>
+          </div>
+        </div>
+      </ModalTemplate>
+
+      {/* Lightweight File Preview Modal */}
+      <ModalTemplate
+        open={Boolean(previewModal)}
+        title={previewModal?.title ?? 'Document Preview'}
+        onClose={() => setPreviewModal(null)}
+        maxWidthClass="max-w-4xl"
+      >
+        {previewModal && (
+          <div className="space-y-3">
+            {previewModal.format === 'PDF' ? (
+              <iframe src={previewModal.url} title={previewModal.filename} className="w-full h-[70vh] border border-dynamics-border rounded-dynamics" />
+            ) : previewModal.format === 'IMAGE_JPEG' || previewModal.format === 'IMAGE_PNG' ? (
+              <img src={previewModal.url} alt={previewModal.filename} className="max-h-[70vh] mx-auto rounded-dynamics border border-dynamics-border" />
+            ) : (
+              <div className="p-6 text-center space-y-3 text-xs">
+                <p>Original office file (<strong>{previewModal.format}</strong>) cannot render inline in browser.</p>
+                <a href={previewModal.url} download={previewModal.filename} className="dynamics-btn-primary inline-flex">
+                  <FontAwesomeIcon icon={faDownload} /> Download Original File
+                </a>
+              </div>
+            )}
+          </div>
+        )}
+      </ModalTemplate>
+
+      {/* Bank-Card 85.6 x 54 mm (2x4 Duplex A4) ID Card Studio */}
+      <IdCardStudioModal
+        open={Boolean(idCardEditTarget)}
+        title={`ID Card Duplex Studio — ${idCardEditTarget?.job.customer_display_label ?? ''}`}
+        initialSideUrls={idCardEditTarget?.pageUrls ?? []}
+        onClose={() => setIdCardEditTarget(null)}
+        onCompileAndApply={async (pdfBlob, totalPages, suggestedColor) => {
+          if (!idCardEditTarget) return;
+          const job = idCardEditTarget.job;
+          setIdCardEditTarget(null);
+          await uploadAndReplaceJobFile(job, pdfBlob, `idcard_${job.token_number}_duplex.pdf`, totalPages, true, suggestedColor);
         }}
       />
     </div>

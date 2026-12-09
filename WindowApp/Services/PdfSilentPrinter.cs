@@ -27,22 +27,23 @@ public static class PdfSilentPrinter
         IReadOnlyList<(JobFileDto Meta, byte[] Bytes)> downloadedFiles,
         string targetPrinterName)
     {
+        List<PrintablePage> finalized = RenderAllPages(job, downloadedFiles);
+        try
+        {
+            SendToWindowsSpooler(job, finalized, targetPrinterName);
+        }
+        finally
+        {
+            foreach (var p in finalized) p.Dispose();
+            finalized.Clear();
+        }
+    }
+
+    public static int GetRenderedPageCount(IReadOnlyList<(JobFileDto Meta, byte[] Bytes)> downloadedFiles)
+    {
         var pages = new List<PrintablePage>();
         try
         {
-            if (string.Equals(job.JobIdMode, "BANNER_SLIP", StringComparison.OrdinalIgnoreCase))
-            {
-                pages.Add(new PrintablePage
-                {
-                    BannerText =
-                        $"SOFTSCANI PRINT SLIP\n\n" +
-                        $"Customer: {job.CustomerDisplayLabel}\n" +
-                        $"Token #: {job.TokenNumber}\n" +
-                        $"Specs: {job.TotalPages}p x {job.Copies} | {(job.IsColor ? "Color" : "B&W")} | {job.PaperSize}\n" +
-                        $"Time: {DateTime.Now:yyyy-MM-dd HH:mm:ss}"
-                });
-            }
-
             foreach (var (meta, bytes) in downloadedFiles.OrderBy(x => x.Meta.FileOrder))
             {
                 if (string.Equals(meta.StoredFormat, "PDF", StringComparison.OrdinalIgnoreCase) ||
@@ -57,37 +58,107 @@ public static class PdfSilentPrinter
                     pages.Add(new PrintablePage { Bitmap = new Bitmap(img) });
                 }
             }
-
-            if (pages.Count == 0)
-            {
-                throw new InvalidOperationException("No printable pages found in downloaded job files.");
-            }
-
-            int docStartIdx = pages.FindIndex(p => p.Bitmap is not null);
-            int docEndIdx = pages.FindLastIndex(p => p.Bitmap is not null);
-            var finalized = new List<PrintablePage>(pages.Count);
-            for (int i = 0; i < pages.Count; i++)
-            {
-                var p = pages[i];
-                finalized.Add(new PrintablePage
-                {
-                    Bitmap = p.Bitmap,
-                    BannerText = p.BannerText,
-                    IsFirstDocumentPage = i == docStartIdx,
-                    IsLastDocumentPage = i == docEndIdx
-                });
-            }
-
-            SendToWindowsSpooler(job, finalized, targetPrinterName);
+            return pages.Count;
         }
         finally
         {
-            foreach (var p in pages)
-            {
-                p.Dispose();
-            }
-            pages.Clear();
+            foreach (var p in pages) p.Dispose();
         }
+    }
+
+    public static void PrintManualDuplexPass(
+        ApprovedJobDto job,
+        IReadOnlyList<(JobFileDto Meta, byte[] Bytes)> downloadedFiles,
+        string targetPrinterName,
+        bool oddPassOnly)
+    {
+        List<PrintablePage> all = RenderAllPages(job, downloadedFiles);
+        try
+        {
+            var subset = new List<PrintablePage>();
+            for (int i = oddPassOnly ? 0 : 1; i < all.Count; i += 2)
+            {
+                subset.Add(all[i]);
+            }
+            if (subset.Count == 0) return;
+
+            var simplexJob = new ApprovedJobDto
+            {
+                JobId = job.JobId,
+                TokenNumber = job.TokenNumber,
+                CustomerDisplayLabel = job.CustomerDisplayLabel,
+                TotalPages = job.TotalPages,
+                Copies = job.Copies,
+                IsColor = job.IsColor,
+                IsDuplex = false,
+                PaperSize = job.PaperSize,
+                PageOrientation = job.PageOrientation,
+                QualityPreset = job.QualityPreset,
+                JobIdMode = job.JobIdMode,
+                Files = job.Files
+            };
+            SendToWindowsSpooler(simplexJob, subset, targetPrinterName);
+        }
+        finally
+        {
+            foreach (var p in all) p.Dispose();
+            all.Clear();
+        }
+    }
+
+    private static List<PrintablePage> RenderAllPages(
+        ApprovedJobDto job,
+        IReadOnlyList<(JobFileDto Meta, byte[] Bytes)> downloadedFiles)
+    {
+        var pages = new List<PrintablePage>();
+        if (string.Equals(job.JobIdMode, "BANNER_SLIP", StringComparison.OrdinalIgnoreCase))
+        {
+            pages.Add(new PrintablePage
+            {
+                BannerText =
+                    $"SOFTSCANI PRINT SLIP\n\n" +
+                    $"Customer: {job.CustomerDisplayLabel}\n" +
+                    $"Token #: {job.TokenNumber}\n" +
+                    $"Specs: {job.TotalPages}p x {job.Copies} | {(job.IsColor ? "Color" : "B&W")} | {job.PaperSize}\n" +
+                    $"Time: {DateTime.Now:yyyy-MM-dd HH:mm:ss}"
+            });
+        }
+
+        foreach (var (meta, bytes) in downloadedFiles.OrderBy(x => x.Meta.FileOrder))
+        {
+            if (string.Equals(meta.StoredFormat, "PDF", StringComparison.OrdinalIgnoreCase) ||
+                meta.OriginalFilename.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+            {
+                RenderPdfPagesToMemory(bytes, pages);
+            }
+            else
+            {
+                using var ms = new MemoryStream(bytes, writable: false);
+                using var img = Image.FromStream(ms);
+                pages.Add(new PrintablePage { Bitmap = new Bitmap(img) });
+            }
+        }
+
+        if (pages.Count == 0)
+        {
+            throw new InvalidOperationException("No printable pages found in downloaded job files.");
+        }
+
+        int docStartIdx = pages.FindIndex(p => p.Bitmap is not null);
+        int docEndIdx = pages.FindLastIndex(p => p.Bitmap is not null);
+        var finalized = new List<PrintablePage>(pages.Count);
+        for (int i = 0; i < pages.Count; i++)
+        {
+            var p = pages[i];
+            finalized.Add(new PrintablePage
+            {
+                Bitmap = p.Bitmap,
+                BannerText = p.BannerText,
+                IsFirstDocumentPage = i == docStartIdx,
+                IsLastDocumentPage = i == docEndIdx
+            });
+        }
+        return finalized;
     }
 
     public static void PrintTestPage(string printerName, string shopName)

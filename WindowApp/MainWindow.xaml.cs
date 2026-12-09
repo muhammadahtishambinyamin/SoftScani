@@ -21,6 +21,7 @@ public partial class MainWindow : Window
 
     private string _sessionToken = string.Empty;
     private string _activeEmail = string.Empty;
+    private ManualDuplexPromptArgs? _activeDuplexPrompt;
 
     public MainWindow(PrintAgentEngine engine, PersistedCredentialsConfig persistedCreds)
     {
@@ -47,6 +48,7 @@ public partial class MainWindow : Window
         });
 
         _engine.OnStatusUpdated += snap => Dispatcher.BeginInvoke(() => ApplyStatusSnapshot(snap));
+        _engine.OnManualDuplexPrompt += args => Dispatcher.BeginInvoke(() => ShowManualDuplexOverlay(args));
 
         Loaded += MainWindow_Loaded;
         Closing += (_, _) => _engine.ShutdownImmediately();
@@ -576,6 +578,40 @@ public partial class MainWindow : Window
         {
             BtnCheckUpdate.IsEnabled = true;
         }
+    }
+
+    private void ShowManualDuplexOverlay(ManualDuplexPromptArgs? args)
+    {
+        _activeDuplexPrompt = args;
+        if (args is null)
+        {
+            OverlayManualDuplex.Visibility = Visibility.Collapsed;
+            return;
+        }
+        TxtDuplexPool.Text = $"{args.PrinterPoolType} POOL";
+        TxtDuplexPrinterName.Text = $"Printer: {args.PrinterName}";
+        TxtDuplexJobLabel.Text = $"Job: {args.CustomerDisplayLabel}";
+        TxtDuplexInstruction.Text =
+            $"Pass 1 (odd side) finished on \"{args.PrinterName}\".\n" +
+            $"Take {args.SheetsToReinsert} printed sheet(s) from output, flip opposite side into the input tray, then click Continue to print {args.EvenPagesCount} back page(s).";
+        OverlayManualDuplex.Visibility = Visibility.Visible;
+        Activate();
+    }
+
+    private void BtnReplayBeep_Click(object sender, RoutedEventArgs e) => PrintAgentEngine.PlayAlertBeepTriple();
+
+    private async void BtnDuplexContinue_Click(object sender, RoutedEventArgs e)
+    {
+        var prompt = _activeDuplexPrompt;
+        OverlayManualDuplex.Visibility = Visibility.Collapsed;
+        if (prompt is not null) await prompt.ResolveCallback(true);
+    }
+
+    private async void BtnDuplexCancel_Click(object sender, RoutedEventArgs e)
+    {
+        var prompt = _activeDuplexPrompt;
+        OverlayManualDuplex.Visibility = Visibility.Collapsed;
+        if (prompt is not null) await prompt.ResolveCallback(false);
     }
 
     private void BtnPauseResume_Click(object sender, RoutedEventArgs e) => _engine.SetPaused(!_engine.IsPaused);

@@ -330,3 +330,100 @@ export async function compileImagesToPdf(pages: ScannedPageItem[]): Promise<Blob
   const pdfBytes = await pdfDoc.save();
   return new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' });
 }
+
+export async function tagPdfWithJobId(pdfBlob: Blob, jobId: string): Promise<Blob> {
+  try {
+    const bytes = await pdfBlob.arrayBuffer();
+    const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    const existing = pdfDoc.getKeywords() || '';
+    const marker = `softscani_job:${jobId}`;
+    pdfDoc.setKeywords([existing, marker].filter(Boolean));
+    const saved = await pdfDoc.save();
+    return new Blob([new Uint8Array(saved)], { type: 'application/pdf' });
+  } catch {
+    return pdfBlob;
+  }
+}
+
+export async function extractJobIdFromPdfFile(file: File): Promise<string | null> {
+  try {
+    const bytes = await file.arrayBuffer();
+    const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    const kw = pdfDoc.getKeywords() || '';
+    const match = /softscani_job:([0-9a-f-]{36})/i.exec(kw);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function countPdfFilePages(file: File): Promise<number> {
+  try {
+    const bytes = await file.arrayBuffer();
+    const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    return Math.max(1, pdfDoc.getPageCount());
+  } catch {
+    return 1;
+  }
+}
+
+export interface IdCardDuplexSlot {
+  frontJpegBlob: Blob;
+  backJpegBlob: Blob;
+  copies: number;
+}
+
+/**
+ * Generates an ISO/IEC 7810 ID-1 (85.6 mm x 54 mm) 2x4 duplex A4 PDF:
+ * - Page 1: Front faces (2 columns x 4 rows, 14 mm L/R margin, 10.8 mm gutter, 15 mm top/bottom margin, 17 mm row gap)
+ * - Page 2: Back faces mirrored horizontally (Col 0 <-> Col 1) so long-edge duplex prints back-to-back accurately.
+ */
+export async function compileIdCardDuplexPdf(cards: IdCardDuplexSlot[]): Promise<Blob> {
+  const expanded: Array<{ front: Blob; back: Blob }> = [];
+  for (const item of cards) {
+    const count = Math.max(1, Math.min(32, item.copies));
+    for (let i = 0; i < count; i++) {
+      expanded.push({ front: item.frontJpegBlob, back: item.backJpegBlob });
+    }
+  }
+  if (expanded.length === 0) {
+    throw new Error('Add at least one Front/Back ID Card pair before compiling.');
+  }
+
+  const MM = 72 / 25.4;
+  const pageW = 210 * MM; // 595.28 pt
+  const pageH = 297 * MM; // 841.89 pt
+  const cardW = 85.6 * MM;
+  const cardH = 54 * MM;
+  const marginX = 14 * MM;
+  const gapX = 10.8 * MM;
+  const marginY = 15 * MM;
+  const gapY = 17 * MM;
+
+  const pdfDoc = await PDFDocument.create();
+
+  for (let offset = 0; offset < expanded.length; offset += 8) {
+    const batch = expanded.slice(offset, offset + 8);
+    const frontPage = pdfDoc.addPage([pageW, pageH]);
+    const backPage = pdfDoc.addPage([pageW, pageH]);
+
+    for (let idx = 0; idx < batch.length; idx++) {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+
+      const xFront = marginX + col * (cardW + gapX);
+      const yPos = pageH - marginY - (row + 1) * cardH - row * gapY;
+      // Symmetric long-edge flip mirror: Left col (0) <-> Right col (1)
+      const xBack = pageW - xFront - cardW;
+
+      const fImg = await pdfDoc.embedJpg(await batch[idx].front.arrayBuffer());
+      frontPage.drawImage(fImg, { x: xFront, y: yPos, width: cardW, height: cardH });
+
+      const bImg = await pdfDoc.embedJpg(await batch[idx].back.arrayBuffer());
+      backPage.drawImage(bImg, { x: xBack, y: yPos, width: cardW, height: cardH });
+    }
+  }
+
+  const pdfBytes = await pdfDoc.save();
+  return new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' });
+}

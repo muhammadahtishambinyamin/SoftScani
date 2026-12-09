@@ -661,9 +661,18 @@ export function VendorOpsAndRbacTab({
 function PricingAndQrPanel({ shop, token, onSaved }: { shop: VendorShop; token: string; onSaved: () => Promise<void> }) {
   const [bwRate, setBwRate] = useState(String(shop.per_page_bw));
   const [colorRate, setColorRate] = useState(String(shop.per_page_color));
+  const [bwDuplexRate, setBwDuplexRate] = useState(
+    shop.per_page_bw_duplex !== null && shop.per_page_bw_duplex !== undefined ? String(shop.per_page_bw_duplex) : ''
+  );
+  const [colorDuplexRate, setColorDuplexRate] = useState(
+    shop.per_page_color_duplex !== null && shop.per_page_color_duplex !== undefined ? String(shop.per_page_color_duplex) : ''
+  );
   const [duplexDisc, setDuplexDisc] = useState(String(shop.duplex_discount_percent));
   const [legalSur, setLegalSur] = useState(String(shop.legal_surcharge_per_page));
   const [photoRate, setPhotoRate] = useState(String(shop.photo_paper_per_page));
+  const [defaultDlFormat, setDefaultDlFormat] = useState<'ORIGINAL' | 'PDF' | 'DOCX' | 'PPTX'>(
+    shop.default_download_format ?? 'ORIGINAL'
+  );
   const [jobIdMode, setJobIdMode] = useState(shop.job_id_mode);
   const [rushHourMode, setRushHourMode] = useState(Boolean(shop.rush_hour_mode_enabled));
   const [allowName, setAllowName] = useState(shop.allow_customer_name_optional);
@@ -677,9 +686,16 @@ function PricingAndQrPanel({ shop, token, onSaved }: { shop: VendorShop; token: 
   useEffect(() => {
     setBwRate(String(shop.per_page_bw));
     setColorRate(String(shop.per_page_color));
+    setBwDuplexRate(
+      shop.per_page_bw_duplex !== null && shop.per_page_bw_duplex !== undefined ? String(shop.per_page_bw_duplex) : ''
+    );
+    setColorDuplexRate(
+      shop.per_page_color_duplex !== null && shop.per_page_color_duplex !== undefined ? String(shop.per_page_color_duplex) : ''
+    );
     setDuplexDisc(String(shop.duplex_discount_percent));
     setLegalSur(String(shop.legal_surcharge_per_page));
     setPhotoRate(String(shop.photo_paper_per_page));
+    setDefaultDlFormat(shop.default_download_format ?? 'ORIGINAL');
     setJobIdMode(shop.job_id_mode);
     setRushHourMode(Boolean(shop.rush_hour_mode_enabled));
     setAllowName(shop.allow_customer_name_optional);
@@ -701,9 +717,12 @@ function PricingAndQrPanel({ shop, token, onSaved }: { shop: VendorShop; token: 
         body: {
           per_page_bw: Number(bwRate),
           per_page_color: Number(colorRate),
+          per_page_bw_duplex: bwDuplexRate.trim() === '' ? null : Number(bwDuplexRate),
+          per_page_color_duplex: colorDuplexRate.trim() === '' ? null : Number(colorDuplexRate),
           duplex_discount_percent: Number(duplexDisc),
           legal_surcharge_per_page: Number(legalSur),
           photo_paper_per_page: Number(photoRate),
+          default_download_format: defaultDlFormat,
           job_id_mode: jobIdMode,
           rush_hour_mode_enabled: rushHourMode,
           allow_customer_name_optional: allowName
@@ -843,9 +862,20 @@ function PricingAndQrPanel({ shop, token, onSaved }: { shop: VendorShop; token: 
         <ErrorAlertBanner message={err} onDismiss={() => setErr(null)} />
         {okMsg && <div className="p-2.5 bg-dynamics-successBg text-dynamics-success text-xs rounded-dynamics">{okMsg}</div>}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div><label className="text-xs font-semibold">B&amp;W Rate / Page (Rs.)</label><input required type="number" step="0.01" className="dynamics-input" value={bwRate} onChange={(e) => setBwRate(e.target.value)} /></div>
-          <div><label className="text-xs font-semibold">Color Rate / Page (Rs.)</label><input required type="number" step="0.01" className="dynamics-input" value={colorRate} onChange={(e) => setColorRate(e.target.value)} /></div>
+          <div><label className="text-xs font-semibold">B&amp;W Single-Side / Page (Rs.)</label><input required type="number" step="0.01" className="dynamics-input" value={bwRate} onChange={(e) => setBwRate(e.target.value)} /></div>
+          <div><label className="text-xs font-semibold">Color Single-Side / Page (Rs.)</label><input required type="number" step="0.01" className="dynamics-input" value={colorRate} onChange={(e) => setColorRate(e.target.value)} /></div>
+          <div><label className="text-xs font-semibold">B&amp;W Duplex / Page (Optional)</label><input type="number" step="0.01" min="0" placeholder="Uses Duplex Discount % if blank" className="dynamics-input" value={bwDuplexRate} onChange={(e) => setBwDuplexRate(e.target.value)} /></div>
+          <div><label className="text-xs font-semibold">Color Duplex / Page (Optional)</label><input type="number" step="0.01" min="0" placeholder="Uses Duplex Discount % if blank" className="dynamics-input" value={colorDuplexRate} onChange={(e) => setColorDuplexRate(e.target.value)} /></div>
           <div><label className="text-xs font-semibold">Duplex Discount (%)</label><input required type="number" step="0.01" className="dynamics-input" value={duplexDisc} onChange={(e) => setDuplexDisc(e.target.value)} /></div>
+          <div>
+            <label className="text-xs font-semibold">Default Download Format (Edit Hold)</label>
+            <select className="dynamics-input" value={defaultDlFormat} onChange={(e) => setDefaultDlFormat(e.target.value as 'ORIGINAL' | 'PDF' | 'DOCX' | 'PPTX')}>
+              <option value="ORIGINAL">Original Uploaded Format (Default)</option>
+              <option value="PDF">PDF</option>
+              <option value="DOCX">Word (.docx)</option>
+              <option value="PPTX">Slides (.pptx)</option>
+            </select>
+          </div>
           <div><label className="text-xs font-semibold">Legal Paper Surcharge / Page (Rs.)</label><input required type="number" step="0.01" className="dynamics-input" value={legalSur} onChange={(e) => setLegalSur(e.target.value)} /></div>
           <div><label className="text-xs font-semibold">Photo Paper Rate / Page (Rs.)</label><input required type="number" step="0.01" className="dynamics-input" value={photoRate} onChange={(e) => setPhotoRate(e.target.value)} /></div>
           <div>

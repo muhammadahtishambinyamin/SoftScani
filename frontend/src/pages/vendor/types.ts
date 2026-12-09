@@ -31,9 +31,12 @@ export interface VendorShop {
   qr_slug: string;
   per_page_bw: number;
   per_page_color: number;
+  per_page_bw_duplex?: number | null;
+  per_page_color_duplex?: number | null;
   duplex_discount_percent: number;
   legal_surcharge_per_page: number;
   photo_paper_per_page: number;
+  default_download_format?: 'ORIGINAL' | 'PDF' | 'DOCX' | 'PPTX';
   supported_paper_sizes: string[];
   job_id_mode: 'SCREEN_ONLY' | 'HEADER_STAMP' | 'FOOTER_TASK_END' | 'BANNER_SLIP';
   rush_hour_mode_enabled?: boolean;
@@ -100,6 +103,7 @@ export interface QueueJobRow {
   waiting_seconds?: number;
   file_count?: number;
   source_formats?: string | null;
+  stored_formats?: string | null;
   voucher_id?: string | null;
 }
 

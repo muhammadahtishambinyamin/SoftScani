@@ -315,6 +315,64 @@ vendorRouter.get('/jobs/records', async (req: VendorRequest, res: Response, next
   }
 });
 
+function computeShopJobPrice(
+  shop: {
+    per_page_bw: number | string;
+    per_page_color: number | string;
+    per_page_bw_duplex?: number | string | null;
+    per_page_color_duplex?: number | string | null;
+    duplex_discount_percent?: number | string | null;
+    legal_surcharge_per_page?: number | string | null;
+    photo_paper_per_page?: number | string | null;
+  },
+  params: {
+    totalPages: number;
+    colorPages: number;
+    isColor: boolean;
+    isDuplex: boolean;
+    paperSize: string;
+    copies: number;
+  }
+): { colorPages: number; grossAmount: number } {
+  const effectiveColorPages = params.isColor
+    ? Math.min(Math.max(params.colorPages, 0), params.totalPages)
+    : 0;
+  const bwPages = Math.max(params.totalPages - effectiveColorPages, 0);
+
+  const hasExplicitBwDuplex = params.isDuplex && shop.per_page_bw_duplex !== null && shop.per_page_bw_duplex !== undefined;
+  const hasExplicitColorDuplex = params.isDuplex && shop.per_page_color_duplex !== null && shop.per_page_color_duplex !== undefined;
+
+  const bwRate = hasExplicitBwDuplex ? Number(shop.per_page_bw_duplex) : Number(shop.per_page_bw);
+  const colorRate = hasExplicitColorDuplex ? Number(shop.per_page_color_duplex) : Number(shop.per_page_color);
+
+  let unitTotal =
+    params.paperSize.toUpperCase() === 'PHOTO'
+      ? params.totalPages * Number(shop.photo_paper_per_page ?? 50)
+      : bwPages * bwRate +
+        effectiveColorPages * colorRate +
+        (params.paperSize.toUpperCase() === 'LEGAL' ? params.totalPages * Number(shop.legal_surcharge_per_page ?? 0) : 0);
+
+  if (params.isDuplex && !hasExplicitBwDuplex && !hasExplicitColorDuplex && Number(shop.duplex_discount_percent ?? 0) > 0) {
+    unitTotal = unitTotal * (1 - Number(shop.duplex_discount_percent) / 100);
+  }
+
+  return {
+    colorPages: effectiveColorPages,
+    grossAmount: Number((unitTotal * Math.max(params.copies, 1)).toFixed(2))
+  };
+}
+
+function buildTaggedDownloadName(job: { id: string; token_number: number; customer_name?: string | null }, originalName: string): string {
+  const extMatch = /\.([a-z0-9]{1,8})$/i.exec(originalName.trim());
+  const ext = extMatch ? extMatch[1].toLowerCase() : 'pdf';
+  const safeName = (job.customer_name || 'Guest')
+    .replace(/[^a-z0-9]+/gi, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 24) || 'Guest';
+  const shortTag = crypto.createHash('sha256').update(job.id).digest('hex').slice(0, 8);
+  return `Token${String(job.token_number).padStart(3, '0')}_${safeName}__ssj_${shortTag}.${ext}`;
+}
+
 const updateJobSpecsSchema = z.object({
   is_color: z.boolean().optional(),
   color_pages: z.coerce.number().int().min(0).optional(),
@@ -339,8 +397,8 @@ vendorRouter.patch('/jobs/:jobId/specs', async (req: VendorRequest, res: Respons
     if (jobErr || !job) throw new AppError('Print job not found.', 404, 'ERR_JOB_NOT_FOUND');
     assertVendorShopAccess(req, job.shop_id);
 
-    if (job.status !== 'PENDING_APPROVAL') {
-      throw new AppError('Only PENDING_APPROVAL jobs can have print specs edited.', 409, 'ERR_JOB_NOT_PENDING');
+    if (job.status !== 'PENDING_APPROVAL' && job.status !== 'HOLD_FOR_EDIT') {
+      throw new AppError('Only PENDING_APPROVAL or HOLD_FOR_EDIT jobs can have print specs edited.', 409, 'ERR_JOB_NOT_PENDING');
     }
 
     const { data: shop, error: sErr } = await supabase
@@ -351,44 +409,257 @@ vendorRouter.patch('/jobs/:jobId/specs', async (req: VendorRequest, res: Respons
     if (sErr || !shop) throw new AppError('Shop not found.', 404, 'ERR_SHOP_NOT_FOUND');
 
     const nextIsColor = input.is_color ?? job.is_color;
-    const nextColorPages = nextIsColor
-      ? Math.min(input.color_pages ?? (job.color_pages || job.total_pages), job.total_pages)
-      : 0;
-    const nextBwPages = Math.max(job.total_pages - nextColorPages, 0);
     const nextIsDuplex = input.is_duplex ?? job.is_duplex;
     const nextCopies = input.copies ?? job.copies;
     const nextPaper = input.paper_size ?? job.paper_size;
-
-    let unitTotal =
-      nextPaper.toUpperCase() === 'PHOTO'
-        ? job.total_pages * Number(shop.photo_paper_per_page)
-        : nextBwPages * Number(shop.per_page_bw) +
-          nextColorPages * Number(shop.per_page_color) +
-          (nextPaper.toUpperCase() === 'LEGAL' ? job.total_pages * Number(shop.legal_surcharge_per_page) : 0);
-
-    if (nextIsDuplex && Number(shop.duplex_discount_percent) > 0) {
-      unitTotal = unitTotal * (1 - Number(shop.duplex_discount_percent) / 100);
-    }
-
-    const nextGross = Number((unitTotal * nextCopies).toFixed(2));
+    const priced = computeShopJobPrice(shop, {
+      totalPages: job.total_pages,
+      colorPages: input.color_pages ?? (job.color_pages || job.total_pages),
+      isColor: nextIsColor,
+      isDuplex: nextIsDuplex,
+      paperSize: nextPaper,
+      copies: nextCopies
+    });
 
     const { data: updated, error: updErr } = await supabase
       .from('tb_print_jobs')
       .update({
         is_color: nextIsColor,
-        color_pages: nextColorPages,
+        color_pages: priced.colorPages,
         is_duplex: nextIsDuplex,
         copies: nextCopies,
         paper_size: nextPaper,
-        gross_amount: nextGross
+        gross_amount: priced.grossAmount
       })
       .eq('id', job.id)
-      .eq('status', 'PENDING_APPROVAL')
+      .in('status', ['PENDING_APPROVAL', 'HOLD_FOR_EDIT'])
       .select()
       .single();
     assertNoDbError(updErr, 'ERR_UPDATE_JOB_SPECS');
 
     sendEncryptedJson(res, 200, { ok: true, job: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+vendorRouter.get('/jobs/:jobId/file-url', async (req: VendorRequest, res: Response, next: NextFunction) => {
+  try {
+    const user = assertVendorPermission(req, 'QUEUE_MONITOR', 'view');
+    const supabase = getSupabaseAdmin();
+
+    const { data: job, error: jErr } = await supabase
+      .from('tb_print_jobs')
+      .select('id, vendor_id, shop_id, token_number, customer_name, status')
+      .eq('id', String(req.params.jobId))
+      .eq('vendor_id', user.vendor_id)
+      .single();
+    if (jErr || !job) throw new AppError('Print job not found.', 404, 'ERR_JOB_NOT_FOUND');
+    assertVendorShopAccess(req, job.shop_id);
+
+    const { data: fileRow, error: fErr } = await supabase
+      .from('tb_print_job_files')
+      .select('*')
+      .eq('job_id', job.id)
+      .order('file_order', { ascending: true })
+      .limit(1)
+      .single();
+    if (fErr || !fileRow || !fileRow.storage_path) {
+      throw new AppError('No active print file found for this job.', 404, 'ERR_FILE_NOT_FOUND');
+    }
+
+    const { data: signed, error: signErr } = await supabase.storage
+      .from(fileRow.storage_bucket)
+      .createSignedUrl(fileRow.storage_path, 600);
+    if (signErr || !signed?.signedUrl) {
+      throw new AppError(signErr?.message || 'Unable to generate file preview URL.', 500, 'ERR_SIGNED_URL');
+    }
+
+    sendEncryptedJson(res, 200, {
+      ok: true,
+      file: {
+        ...fileRow,
+        signed_url: signed.signedUrl,
+        download_filename: buildTaggedDownloadName(job, fileRow.original_filename)
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+vendorRouter.post('/jobs/:jobId/hold-download', async (req: VendorRequest, res: Response, next: NextFunction) => {
+  try {
+    const user = assertVendorPermission(req, 'QUEUE_MONITOR', 'view');
+    const supabase = getSupabaseAdmin();
+
+    const { data: job, error: jErr } = await supabase
+      .from('tb_print_jobs')
+      .select('*')
+      .eq('id', String(req.params.jobId))
+      .eq('vendor_id', user.vendor_id)
+      .single();
+    if (jErr || !job) throw new AppError('Print job not found.', 404, 'ERR_JOB_NOT_FOUND');
+    assertVendorShopAccess(req, job.shop_id);
+
+    if (job.status !== 'PENDING_APPROVAL' && job.status !== 'HOLD_FOR_EDIT') {
+      throw new AppError('Only pending or held jobs can be downloaded for editing.', 409, 'ERR_CANNOT_HOLD');
+    }
+
+    const { data: fileRow, error: fErr } = await supabase
+      .from('tb_print_job_files')
+      .select('*')
+      .eq('job_id', job.id)
+      .order('file_order', { ascending: true })
+      .limit(1)
+      .single();
+    if (fErr || !fileRow || !fileRow.storage_path) {
+      throw new AppError('Active print file missing for this job.', 404, 'ERR_FILE_NOT_FOUND');
+    }
+
+    const { data: updatedJob, error: updErr } = await supabase
+      .from('tb_print_jobs')
+      .update({ status: 'HOLD_FOR_EDIT' })
+      .eq('id', job.id)
+      .in('status', ['PENDING_APPROVAL', 'HOLD_FOR_EDIT'])
+      .select()
+      .single();
+    assertNoDbError(updErr, 'ERR_HOLD_JOB');
+
+    const { data: signed, error: signErr } = await supabase.storage
+      .from(fileRow.storage_bucket)
+      .createSignedUrl(fileRow.storage_path, 1800);
+    if (signErr || !signed?.signedUrl) {
+      throw new AppError(signErr?.message || 'Unable to issue download link.', 500, 'ERR_SIGNED_URL');
+    }
+
+    sendEncryptedJson(res, 200, {
+      ok: true,
+      job: updatedJob,
+      file: {
+        ...fileRow,
+        signed_url: signed.signedUrl,
+        download_filename: buildTaggedDownloadName(job, fileRow.original_filename),
+        short_tag: crypto.createHash('sha256').update(job.id).digest('hex').slice(0, 8)
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const replaceJobFileSchema = z.object({
+  storage_path: z.string().min(3),
+  original_filename: z.string().min(1),
+  mime_type: z.string().min(1).default('application/pdf'),
+  stored_format: z.enum(['PDF', 'DOCX', 'DOC', 'PPTX', 'PPT']).default('PDF'),
+  file_size_bytes: z.coerce.number().int().positive(),
+  page_count: z.coerce.number().int().min(1).max(2000),
+  color_pages: z.coerce.number().int().min(0).max(2000).optional(),
+  is_color: z.boolean().optional(),
+  is_duplex: z.boolean().optional()
+});
+
+vendorRouter.post('/jobs/:jobId/replace-file', async (req: VendorRequest, res: Response, next: NextFunction) => {
+  try {
+    const user = assertVendorPermission(req, 'QUEUE_MONITOR', 'view');
+    const input = replaceJobFileSchema.parse(req.body);
+    const supabase = getSupabaseAdmin();
+
+    const { data: job, error: jErr } = await supabase
+      .from('tb_print_jobs')
+      .select('*')
+      .eq('id', String(req.params.jobId))
+      .eq('vendor_id', user.vendor_id)
+      .single();
+    if (jErr || !job) throw new AppError('Print job not found.', 404, 'ERR_JOB_NOT_FOUND');
+    assertVendorShopAccess(req, job.shop_id);
+
+    if (job.status !== 'PENDING_APPROVAL' && job.status !== 'HOLD_FOR_EDIT') {
+      throw new AppError('Only PENDING_APPROVAL or HOLD_FOR_EDIT jobs can receive edited file replacement.', 409, 'ERR_CANNOT_REPLACE');
+    }
+
+    const { data: shop, error: sErr } = await supabase
+      .from('tb_shops')
+      .select('*')
+      .eq('id', job.shop_id)
+      .single();
+    if (sErr || !shop) throw new AppError('Shop not found.', 404, 'ERR_SHOP_NOT_FOUND');
+
+    const { data: existingFiles } = await supabase
+      .from('tb_print_job_files')
+      .select('*')
+      .eq('job_id', job.id)
+      .order('file_order', { ascending: true });
+
+    const oldPaths = (existingFiles ?? [])
+      .map((f) => f.storage_path as string)
+      .filter((p) => Boolean(p) && p !== input.storage_path);
+    const bucket = existingFiles?.[0]?.storage_bucket || 'ephemeral-print-jobs';
+
+    const primaryFileId = existingFiles?.[0]?.id;
+    if (primaryFileId) {
+      const { error: fUpdErr } = await supabase
+        .from('tb_print_job_files')
+        .update({
+          original_filename: input.original_filename,
+          mime_type: input.mime_type,
+          stored_format: input.stored_format,
+          file_size_bytes: input.file_size_bytes,
+          page_count: input.page_count,
+          storage_path: input.storage_path,
+          storage_status: 'ACTIVE'
+        })
+        .eq('id', primaryFileId);
+      assertNoDbError(fUpdErr, 'ERR_REPLACE_FILE_ROW');
+    } else {
+      const { error: fInsErr } = await supabase.from('tb_print_job_files').insert({
+        job_id: job.id,
+        shop_id: job.shop_id,
+        file_order: 1,
+        original_filename: input.original_filename,
+        source_format: 'PDF',
+        stored_format: input.stored_format,
+        mime_type: input.mime_type,
+        file_size_bytes: input.file_size_bytes,
+        page_count: input.page_count,
+        storage_bucket: bucket,
+        storage_path: input.storage_path
+      });
+      assertNoDbError(fInsErr, 'ERR_INSERT_REPLACED_FILE');
+    }
+
+    if (oldPaths.length > 0) {
+      await supabase.storage.from(bucket).remove(oldPaths);
+    }
+
+    const nextIsColor = input.is_color ?? job.is_color;
+    const nextIsDuplex = input.is_duplex ?? job.is_duplex;
+    const priced = computeShopJobPrice(shop, {
+      totalPages: input.page_count,
+      colorPages: input.color_pages ?? (nextIsColor ? input.page_count : 0),
+      isColor: nextIsColor,
+      isDuplex: nextIsDuplex,
+      paperSize: job.paper_size,
+      copies: job.copies
+    });
+
+    const { data: resumedJob, error: jUpdErr } = await supabase
+      .from('tb_print_jobs')
+      .update({
+        status: 'PENDING_APPROVAL',
+        total_pages: input.page_count,
+        color_pages: priced.colorPages,
+        is_color: nextIsColor,
+        is_duplex: nextIsDuplex,
+        gross_amount: priced.grossAmount
+      })
+      .eq('id', job.id)
+      .select()
+      .single();
+    assertNoDbError(jUpdErr, 'ERR_RESUME_JOB_AFTER_EDIT');
+
+    sendEncryptedJson(res, 200, { ok: true, job: resumedJob });
   } catch (err) {
     next(err);
   }
@@ -563,8 +834,8 @@ vendorRouter.post('/jobs/:jobId/reject', async (req: VendorRequest, res: Respons
     if (jErr || !job) throw new AppError('Print job not found.', 404, 'ERR_JOB_NOT_FOUND');
     assertVendorShopAccess(req, job.shop_id);
 
-    if (job.status !== 'PENDING_APPROVAL') {
-      throw new AppError('Only PENDING_APPROVAL jobs can be rejected directly.', 409, 'ERR_NOT_PENDING');
+    if (job.status !== 'PENDING_APPROVAL' && job.status !== 'HOLD_FOR_EDIT') {
+      throw new AppError('Only PENDING_APPROVAL or HOLD_FOR_EDIT jobs can be rejected directly.', 409, 'ERR_NOT_PENDING');
     }
 
     const { data: rejectedJob, error: updErr } = await supabase
@@ -1427,9 +1698,12 @@ const shopSettingsSchema = z.object({
   shop_name: z.string().min(2).optional(),
   per_page_bw: z.coerce.number().min(0).optional(),
   per_page_color: z.coerce.number().min(0).optional(),
+  per_page_bw_duplex: z.coerce.number().min(0).nullable().optional(),
+  per_page_color_duplex: z.coerce.number().min(0).nullable().optional(),
   duplex_discount_percent: z.coerce.number().min(0).max(100).optional(),
   legal_surcharge_per_page: z.coerce.number().min(0).optional(),
   photo_paper_per_page: z.coerce.number().min(0).optional(),
+  default_download_format: z.enum(['ORIGINAL', 'PDF', 'DOCX', 'PPTX']).optional(),
   supported_paper_sizes: z.array(z.string()).min(1).optional(),
   job_id_mode: z.enum(['SCREEN_ONLY', 'HEADER_STAMP', 'FOOTER_TASK_END', 'BANNER_SLIP']).optional(),
   rush_hour_mode_enabled: z.boolean().optional(),

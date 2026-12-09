@@ -53,6 +53,8 @@ interface KioskShopInfo {
   shop_name: string;
   per_page_bw: number;
   per_page_color: number;
+  per_page_bw_duplex?: number | null;
+  per_page_color_duplex?: number | null;
   duplex_discount_percent: number;
   legal_surcharge_per_page: number;
   photo_paper_per_page: number;
@@ -240,18 +242,23 @@ export function CustomerKioskPage() {
     if (!shop || effectivePages <= 0 || !copiesValid) return 0;
     const effColor = clampedColorPages;
     const bw = Math.max(effectivePages - effColor, 0);
+    const hasExplicitBwDuplex = isDuplex && shop.per_page_bw_duplex !== null && shop.per_page_bw_duplex !== undefined;
+    const hasExplicitColorDuplex = isDuplex && shop.per_page_color_duplex !== null && shop.per_page_color_duplex !== undefined;
+    const bwRate = hasExplicitBwDuplex ? Number(shop.per_page_bw_duplex) : Number(shop.per_page_bw);
+    const colorRate = hasExplicitColorDuplex ? Number(shop.per_page_color_duplex) : Number(shop.per_page_color);
+
     let unitTotal =
       paperSize.toUpperCase() === 'PHOTO'
         ? effectivePages * Number(shop.photo_paper_per_page)
-        : bw * Number(shop.per_page_bw) +
-          effColor * Number(shop.per_page_color) +
+        : bw * bwRate +
+          effColor * colorRate +
           (paperSize.toUpperCase() === 'LEGAL' ? effectivePages * Number(shop.legal_surcharge_per_page) : 0);
 
-    if (isDuplex && Number(shop.duplex_discount_percent) > 0) {
+    if (isDuplex && !hasExplicitBwDuplex && !hasExplicitColorDuplex && Number(shop.duplex_discount_percent) > 0) {
       unitTotal = unitTotal * (1 - Number(shop.duplex_discount_percent) / 100);
     }
     return Number((unitTotal * parsedCopies).toFixed(2));
-  }, [shop, effectivePages, isColor, colorPagesInput, paperSize, isDuplex, copiesValid, parsedCopies]);
+  }, [shop, effectivePages, isColor, clampedColorPages, paperSize, isDuplex, copiesValid, parsedCopies]);
 
   async function processSelectedFiles(files: File[]) {
     if (files.length === 0) return;
@@ -271,10 +278,7 @@ export function CustomerKioskPage() {
         setActiveIndex(startAt);
         setCropActive(false);
         setViewStep('STUDIO');
-      } else if (
-        first.name.toLowerCase().endsWith('.docx') ||
-        first.name.toLowerCase().endsWith('.doc')
-      ) {
+      } else if (/\.(docx?|pptx?)$/i.test(first.name)) {
         setUploadMode('DOCX');
         setDocFile(first);
         setDocPagesEstimate(1);
@@ -379,8 +383,8 @@ export function CustomerKioskPage() {
     try {
       let uploadBlob: Blob;
       let originalFilename: string;
-      let sourceFormat: 'PDF' | 'DOCX' | 'DOC' | 'IMAGE_JPEG';
-      let storedFormat: 'PDF' | 'DOCX';
+      let sourceFormat: 'PDF' | 'DOCX' | 'DOC' | 'PPTX' | 'PPT' | 'IMAGE_JPEG';
+      let storedFormat: 'PDF' | 'DOCX' | 'DOC' | 'PPTX' | 'PPT';
       let mimeType: string;
       const totalPagesToSubmit = effectivePages;
       let qualityPreset: 'HIGH_PRINT' | 'GRAYSCALE_ENHANCED' | 'BW_SCAN_CONTRAST' | 'ORIGINAL_MAX' = 'HIGH_PRINT';
@@ -396,14 +400,29 @@ export function CustomerKioskPage() {
       } else if (uploadMode === 'DOCX' && docFile) {
         uploadBlob = docFile;
         originalFilename = docFile.name;
-        sourceFormat = docFile.name.toLowerCase().endsWith('.doc') ? 'DOC' : 'DOCX';
-        storedFormat = 'DOCX';
-        mimeType = docFile.type || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+        const lower = docFile.name.toLowerCase();
+        if (lower.endsWith('.pptx')) {
+          sourceFormat = 'PPTX';
+          storedFormat = 'PPTX';
+          mimeType = docFile.type || 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+        } else if (lower.endsWith('.ppt')) {
+          sourceFormat = 'PPT';
+          storedFormat = 'PPT';
+          mimeType = docFile.type || 'application/vnd.ms-powerpoint';
+        } else if (lower.endsWith('.doc')) {
+          sourceFormat = 'DOC';
+          storedFormat = 'DOC';
+          mimeType = docFile.type || 'application/msword';
+        } else {
+          sourceFormat = 'DOCX';
+          storedFormat = 'DOCX';
+          mimeType = docFile.type || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+        }
       } else {
         throw new Error('Please scan or upload a file first.');
       }
 
-      const ext = storedFormat === 'DOCX' ? 'docx' : 'pdf';
+      const ext = storedFormat.toLowerCase();
       const storagePath = `${shop.shop_id}/${generateUuid()}/${Date.now()}.${ext}`;
       const { error: uploadErr } = await supabase.storage
         .from('ephemeral-print-jobs')
@@ -776,11 +795,11 @@ export function CustomerKioskPage() {
                     </label>
                     <label className="dynamics-btn-secondary justify-center cursor-pointer py-3.5 text-sm">
                       <FontAwesomeIcon icon={faUpload} className="text-base" />
-                      <span>Upload Photos / PDF / Word</span>
+                      <span>Upload Photos / PDF / Docs / Slides</span>
                       <input
                         type="file"
                         multiple
-                        accept="image/*,application/pdf,.doc,.docx"
+                        accept="image/*,application/pdf,.doc,.docx,.ppt,.pptx"
                         onChange={handleFilesPicked}
                         className="hidden"
                       />
