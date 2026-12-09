@@ -19,6 +19,7 @@ import {
   ImageFilterMode,
   renderPdfFileToScannedPages
 } from '../../lib/pdfProcessor';
+import { VendorShop } from './types';
 
 interface CardFaceTransform {
   srcUrl: string;
@@ -103,6 +104,7 @@ async function renderCardFaceJpeg(face: CardFaceTransform): Promise<Blob> {
 interface IdCardStudioModalProps {
   open: boolean;
   title: string;
+  shop?: VendorShop;
   initialSideUrls?: string[];
   onClose: () => void;
   onCompileAndApply: (pdfBlob: Blob, totalPages: number, suggestedColor: boolean) => Promise<void>;
@@ -111,6 +113,7 @@ interface IdCardStudioModalProps {
 export function IdCardStudioModal({
   open,
   title,
+  shop,
   initialSideUrls = [],
   onClose,
   onCompileAndApply
@@ -129,7 +132,7 @@ export function IdCardStudioModal({
       {
         id: generateUuid(),
         label: 'Card #1',
-        copies: 1,
+        copies: 8,
         front: initialSideUrls[0] ? emptyFace(initialSideUrls[0]) : null,
         back: initialSideUrls[1] ? emptyFace(initialSideUrls[1]) : null
       }
@@ -198,26 +201,56 @@ export function IdCardStudioModal({
   }
 
   const totalCardsPlanned = pairs.reduce((s, p) => s + Math.max(1, p.copies), 0);
+  const a4DuplexSheets = Math.max(1, Math.ceil(totalCardsPlanned / 8));
+  const totalPrintedSides = a4DuplexSheets * 2;
+
+  const perSideRate = (() => {
+    if (!shop) return 0;
+    if (isColor) {
+      if (shop.per_page_color_duplex !== null && shop.per_page_color_duplex !== undefined) {
+        return Number(shop.per_page_color_duplex);
+      }
+      return Number(shop.per_page_color) * (1 - Number(shop.duplex_discount_percent || 0) / 100);
+    }
+    if (shop.per_page_bw_duplex !== null && shop.per_page_bw_duplex !== undefined) {
+      return Number(shop.per_page_bw_duplex);
+    }
+    return Number(shop.per_page_bw) * (1 - Number(shop.duplex_discount_percent || 0) / 100);
+  })();
+  const estimatedDuplexPrice = Number((totalPrintedSides * perSideRate).toFixed(2));
 
   return (
     <ModalTemplate open={open} title={title} onClose={onClose} maxWidthClass="max-w-4xl">
       <div className="space-y-4 text-xs">
         <ErrorAlertBanner message={err} onDismiss={() => setErr(null)} />
 
-        <div className="p-2.5 bg-dynamics-rail rounded-dynamics flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <strong>Bank-Card Standard (85.6 × 54 mm)</strong> · 2 cols × 4 rows ={' '}
-            <strong>8 ID cards per duplex A4 sheet</strong> (Front + Mirrored Back aligned cleanly).
+        <div className="p-2.5 bg-dynamics-rail rounded-dynamics space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <strong>Bank-Card Standard (85.6 × 54 mm)</strong> · 2 cols × 4 rows ={' '}
+              <strong>8 ID cards per duplex A4 sheet</strong> (default copies = 8 fills full sheet).
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 font-semibold">
+                <input type="checkbox" checked={isColor} onChange={(e) => setIsColor(e.target.checked)} />
+                <span>Color Print</span>
+              </label>
+              <span className="px-2 py-0.5 bg-dynamics-blueLight text-dynamics-blueDark rounded-dynamics font-semibold">
+                {totalCardsPlanned} card(s) → {a4DuplexSheets} A4 sheet(s) ({totalPrintedSides} sides)
+              </span>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 font-semibold">
-              <input type="checkbox" checked={isColor} onChange={(e) => setIsColor(e.target.checked)} />
-              <span>Color Print</span>
-            </label>
-            <span className="px-2 py-0.5 bg-dynamics-blueLight text-dynamics-blueDark rounded-dynamics font-semibold">
-              {totalCardsPlanned} / 8 slots used ({Math.ceil(totalCardsPlanned / 8)} A4 sheet)
-            </span>
-          </div>
+          {shop && (
+            <div className="p-2 bg-white border border-dynamics-border rounded-dynamics flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+              <span>
+                <strong>Price Breakdown:</strong> {totalPrintedSides} printed side(s) (Front + Mirrored Back) ×{' '}
+                <strong>Rs. {perSideRate.toFixed(2)}/side</strong> ({isColor ? 'Color Duplex' : 'B&W Duplex'})
+              </span>
+              <span className="text-sm font-bold text-dynamics-blueDark">
+                Total: Rs. {estimatedDuplexPrice.toFixed(2)}
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -267,20 +300,33 @@ export function IdCardStudioModal({
                     </button>
                   )}
                 </div>
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-1.5">
                   <span>Copies:</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={8}
-                    value={p.copies}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(e) => {
-                      const val = Math.max(1, Math.min(8, Number(e.target.value) || 1));
-                      setPairs((prev) => prev.map((x, i) => (i === idx ? { ...x, copies: val } : x)));
-                    }}
-                    className="dynamics-input w-16 py-0.5 px-1.5 text-center"
-                  />
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={1}
+                      max={32}
+                      value={p.copies}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => {
+                        const val = Math.max(1, Math.min(32, Number(e.target.value) || 1));
+                        setPairs((prev) => prev.map((x, i) => (i === idx ? { ...x, copies: val } : x)));
+                      }}
+                      className="dynamics-input w-14 py-0.5 px-1.5 text-center"
+                    />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPairs((prev) => prev.map((x, i) => (i === idx ? { ...x, copies: 8 } : x)));
+                      }}
+                      className="dynamics-btn-secondary py-0.5 px-1.5 text-[10px]"
+                      title="Fill 8 cards (1 full A4 sheet)"
+                    >
+                      8x
+                    </button>
+                  </div>
                 </div>
                 <div className="flex gap-1.5">
                   <button

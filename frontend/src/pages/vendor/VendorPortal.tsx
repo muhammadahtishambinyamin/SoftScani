@@ -171,6 +171,7 @@ export function VendorPortal({
           <VendorQueueTab
             token={token}
             shopId={currentShop.id}
+            shop={currentShop}
             supportedPaperSizes={currentShop.supported_paper_sizes}
             user={user}
             coa={coa}

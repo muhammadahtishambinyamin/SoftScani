@@ -27,7 +27,7 @@ import {
 } from '../../lib/pdfProcessor';
 import { supabase } from '../../lib/supabase';
 import { IdCardStudioModal } from './IdCardStudioModal';
-import { AccountMappingSetting, CoaAccount, QueueJobRow, VendorUserProfile } from './types';
+import { AccountMappingSetting, CoaAccount, QueueJobRow, VendorShop, VendorUserProfile } from './types';
 
 function playArrivalChime(): void {
   try {
@@ -64,6 +64,7 @@ interface SpecsEditDraft {
 interface VendorQueueTabProps {
   token: string;
   shopId: string;
+  shop?: VendorShop;
   supportedPaperSizes?: string[];
   user: VendorUserProfile;
   coa: CoaAccount[];
@@ -74,6 +75,7 @@ interface VendorQueueTabProps {
 export function VendorQueueTab({
   token,
   shopId,
+  shop,
   supportedPaperSizes = ['A4', 'Letter', 'Legal'],
   user,
   coa,
@@ -118,6 +120,8 @@ export function VendorQueueTab({
 
   const [previewModal, setPreviewModal] = useState<{ title: string; url: string; format: string; filename: string } | null>(null);
   const [idCardEditTarget, setIdCardEditTarget] = useState<{ job: QueueJobRow; pageUrls: string[] } | null>(null);
+  const [transferOverlay, setTransferOverlay] = useState<{ mode: 'DOWNLOADING' | 'UPLOADING'; title: string; detail: string } | null>(null);
+  const [transferNotice, setTransferNotice] = useState<string | null>(null);
 
   const canApprove = user.is_owner || Boolean(user.permissions.JOB_APPROVAL?.can_approve);
   const canReject = user.is_owner || Boolean(user.permissions.JOB_REJECTION_REVERSAL?.can_edit);
@@ -456,7 +460,13 @@ export function VendorQueueTab({
 
   async function handleHoldAndDownload(job: QueueJobRow) {
     setErrorMsg(null);
+    setTransferNotice(null);
     setBusyJobId(job.job_id);
+    setTransferOverlay({
+      mode: 'DOWNLOADING',
+      title: `Downloading ${job.customer_display_label}...`,
+      detail: 'Putting only this task on HOLD_FOR_EDIT and preparing file from secure storage...'
+    });
     try {
       const res = await apiRequest<{
         ok: true;
@@ -474,6 +484,12 @@ export function VendorQueueTab({
       });
 
       if (res.job) applyJobStatePatch(res.job, false);
+
+      setTransferOverlay({
+        mode: 'DOWNLOADING',
+        title: `Downloading ${res.file.download_filename}...`,
+        detail: 'Fetching file bytes & embedding identification tag...'
+      });
 
       const fileResp = await fetch(res.file.signed_url);
       if (!fileResp.ok) throw new Error('Unable to download file from storage.');
@@ -494,9 +510,12 @@ export function VendorQueueTab({
       a.click();
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+      setTransferNotice(`Downloaded "${res.file.download_filename}" — row placed on HOLD while other tasks continue printing.`);
+      window.setTimeout(() => setTransferNotice(null), 6000);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Download & hold failed.');
     } finally {
+      setTransferOverlay(null);
       setBusyJobId(null);
     }
   }
@@ -559,6 +578,12 @@ export function VendorQueueTab({
   ) {
     setReuploading(true);
     setErrorMsg(null);
+    setTransferNotice(null);
+    setTransferOverlay({
+      mode: 'UPLOADING',
+      title: `Uploading edited file for ${targetJob.customer_display_label}...`,
+      detail: `Processing "${filename}" and uploading to secure cloud storage...`
+    });
     try {
       let uploadBlob: Blob = editedFileOrBlob;
       let finalName = filename;
@@ -610,6 +635,12 @@ export function VendorQueueTab({
         .upload(storagePath, uploadBlob, { contentType: mimeType, upsert: false });
       if (upErr) throw new Error(`Upload failed: ${upErr.message}`);
 
+      setTransferOverlay({
+        mode: 'UPLOADING',
+        title: `Finalizing ${targetJob.customer_display_label}...`,
+        detail: 'Updating job pages, recalculating payable amount, and resuming approval state...'
+      });
+
       const res = await apiRequest<{ ok: true; job: Record<string, unknown> & { gross_amount: number } }>(
         `/api/vendor/jobs/${targetJob.job_id}/replace-file`,
         {
@@ -630,9 +661,12 @@ export function VendorQueueTab({
 
       updateRowDraft(targetJob, { amountText: String(Number(res.job.gross_amount)) });
       applyJobStatePatch(res.job, false);
+      setTransferNotice(`Uploaded "${finalName}" (${pageCount}p) for ${targetJob.customer_display_label}. Collect cash & click Approve & Print.`);
+      window.setTimeout(() => setTransferNotice(null), 7000);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to replace edited document.');
     } finally {
+      setTransferOverlay(null);
       setReuploading(false);
     }
   }
@@ -1011,6 +1045,12 @@ export function VendorQueueTab({
   return (
     <div className="space-y-4">
       <ErrorAlertBanner title="Queue Error" message={errorMsg} onDismiss={() => setErrorMsg(null)} />
+      {transferNotice && (
+        <div className="p-2.5 bg-dynamics-successBg border border-dynamics-success/30 text-dynamics-success text-xs rounded-dynamics flex items-center justify-between gap-2 font-medium">
+          <span>{transferNotice}</span>
+          <button type="button" onClick={() => setTransferNotice(null)} className="text-xs font-bold px-1.5">✕</button>
+        </div>
+      )}
 
       {/* Last 12 Hours Live Working Shift KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -1295,6 +1335,7 @@ export function VendorQueueTab({
       <IdCardStudioModal
         open={Boolean(idCardEditTarget)}
         title={`ID Card Duplex Studio — ${idCardEditTarget?.job.customer_display_label ?? ''}`}
+        shop={shop}
         initialSideUrls={idCardEditTarget?.pageUrls ?? []}
         onClose={() => setIdCardEditTarget(null)}
         onCompileAndApply={async (pdfBlob, totalPages, suggestedColor) => {
@@ -1304,6 +1345,25 @@ export function VendorQueueTab({
           await uploadAndReplaceJobFile(job, pdfBlob, `idcard_${job.token_number}_duplex.pdf`, totalPages, true, suggestedColor);
         }}
       />
+
+      {/* Active Download / Upload Transfer Progress Overlay */}
+      <ModalTemplate
+        open={Boolean(transferOverlay)}
+        title={transferOverlay?.mode === 'DOWNLOADING' ? 'Downloading File' : 'Uploading Edited File'}
+        onClose={() => undefined}
+        maxWidthClass="max-w-md"
+      >
+        {transferOverlay && (
+          <div className="py-3 space-y-3 text-center">
+            <FontAwesomeIcon icon={faSpinner} spin className="text-3xl text-dynamics-blue" />
+            <div className="text-sm font-semibold text-dynamics-text">{transferOverlay.title}</div>
+            <div className="text-xs text-dynamics-textMuted">{transferOverlay.detail}</div>
+            <div className="w-full h-1.5 bg-dynamics-rail rounded-full overflow-hidden">
+              <div className="h-full w-2/3 bg-dynamics-blue animate-pulse rounded-full" />
+            </div>
+          </div>
+        )}
+      </ModalTemplate>
     </div>
   );
 }
